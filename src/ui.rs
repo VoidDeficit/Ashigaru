@@ -202,7 +202,12 @@ impl eframe::App for App {
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(Frame::new().fill(INK).inner_margin(Margin { left: 0, right: 16, top: 0, bottom: 0 }))
-                .show(ui, |ui| if connected { self.controls(ui, &s, &mut v) } else { self.gimbals(ui, &s) });
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("side")
+                        .auto_shrink(false)
+                        .show(ui, |ui| if connected { self.controls(ui, &s, &mut v) } else { self.gimbals(ui, &s) })
+                });
         }
         let frame = if self.large { Frame::new().fill(Color32::BLACK) } else { edge(0, if connected { 0 } else { 16 }) };
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -219,18 +224,21 @@ impl eframe::App for App {
                     .show(ui, |ui| self.camera_page(ui));
             }
             let remote = !lens && self.remote.as_ref().is_some_and(|r| r.view().connected());
-            let tools = if self.large { 0.0 } else { 44.0 } + if lens || remote { 40.0 } else { 0.0 };
-            let size = ui.available_size() - vec2(0.0, tools);
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            self.picture(ui, rect, &s, &mut v);
-            if lens {
-                self.lens(ui);
-            } else if remote {
-                self.remote_bar(ui);
-            }
-            if !self.large {
-                self.tools(ui, &s);
-            }
+            // Bottom up: the bars take the room they need, the picture takes the rest.
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                if !self.large {
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::left_to_right(Align::Center), |ui| {
+                        self.tools(ui, &s)
+                    });
+                }
+                if lens {
+                    self.lens(ui);
+                } else if remote {
+                    self.remote_bar(ui);
+                }
+                let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+                self.picture(ui, rect, &s, &mut v);
+            });
         });
         self.drive(ui.ctx(), &s, v);
 
@@ -378,8 +386,11 @@ impl App {
                     self.engine.send(Request::Arm(!s.armed));
                 }
             }
-            let label = RichText::new("Stopp   (Leertaste)").size(18.0).color(Color32::WHITE);
-            if ui.add_sized([ui.available_width(), HEIGHT], Button::new(label).fill(VERMILION)).clicked() {
+            // Right-hand side, always in the same place; Space works anywhere.
+            ui.add_space((ui.available_width() - 220.0).max(8.0));
+            let label = RichText::new("Stopp  ␣").size(17.0).color(Color32::WHITE);
+            let stop = ui.add_sized([212.0, HEIGHT], Button::new(label).fill(VERMILION));
+            if stop.on_hover_text("Hält den Gimbal sofort an (Leertaste)").clicked() {
                 self.stop();
             }
         });
@@ -550,34 +561,73 @@ impl App {
             if !matches!(s.phase, Phase::Connected(_)) {
                 return;
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                egui::ScrollArea::horizontal().id_salt("positions").auto_shrink(false).show(ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        let here = s.attitude.map(|(a, _)| (a.pan.round(), a.tilt.round()));
-                        let new = self.aim.or(here).filter(|p| !self.settings.positions.contains(p));
-                        if ui.add_enabled(new.is_some(), Button::new("Position merken")).clicked() {
-                            self.settings.positions.extend(new);
-                        }
-                        let mut remove = None;
-                        for (i, (pan, tilt)) in self.settings.positions.clone().into_iter().enumerate() {
-                            ui.add_space(6.0);
-                            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 36.0), Layout::left_to_right(Align::Center), |ui| {
+                let here = s.attitude.map(|(a, _)| (a.pan.round(), a.tilt.round()));
+                let new = self.aim.or(here).filter(|p| !self.settings.positions.contains(p));
+                let all = self.settings.positions.clone();
+                let can_go = s.armed && s.attitude.is_some();
+                let mut remove = None;
+                // Widths measured from the rendered buttons, with some room to spare.
+                const MERKEN: f32 = 150.0;
+                const EACH: f32 = 160.0;
+                const MORE: f32 = 120.0;
+                let free = ui.available_width();
+                let list = |ui: &mut Ui, from: usize, remove: &mut Option<usize>, go: &mut Option<(f32, f32)>| {
+                    for (i, &(pan, tilt)) in all.iter().enumerate().skip(from) {
+                        ui.horizontal(|ui| {
                             let label = RichText::new(format!("{} / {}", whole(pan), whole(tilt))).monospace();
-                            let go = ui.add_enabled(s.armed && s.attitude.is_some(), Button::new(label));
-                            if go.on_hover_text("Pan / Tilt anfahren").clicked() {
-                                self.go(pan, tilt);
+                            if ui.add_enabled(can_go, Button::new(label)).clicked() {
+                                *go = Some((pan, tilt));
+                                ui.close();
                             }
-                            ui.spacing_mut().button_padding.x = 7.0;
                             if ui.button("×").on_hover_text("Position löschen").clicked() {
-                                remove = Some(i);
+                                *remove = Some(i);
                             }
-                            ui.spacing_mut().button_padding.x = 14.0;
+                        });
+                    }
+                };
+                let mut go = None;
+                if free < MERKEN + MORE {
+                    // Too narrow for anything else: one menu holds it all.
+                    if free >= MORE {
+                        ui.menu_button(format!("Positionen ({})", all.len()), |ui| {
+                            if ui.add_enabled(new.is_some(), Button::new("Position merken")).clicked() {
+                                self.settings.positions.extend(new);
+                            }
+                            list(ui, 0, &mut remove, &mut go);
+                        });
+                    }
+                } else {
+                    if ui.add_enabled(new.is_some(), Button::new("Position merken")).clicked() {
+                        self.settings.positions.extend(new);
+                    }
+                    let fits_all = MERKEN + EACH * all.len() as f32 <= free;
+                    let shown = if fits_all { all.len() } else { ((free - MERKEN - MORE) / EACH).floor().max(0.0) as usize };
+                    for (i, &(pan, tilt)) in all.iter().enumerate().take(shown) {
+                        ui.add_space(6.0);
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let label = RichText::new(format!("{} / {}", whole(pan), whole(tilt))).monospace();
+                        if ui.add_enabled(can_go, Button::new(label)).on_hover_text("Pan / Tilt anfahren").clicked() {
+                            go = Some((pan, tilt));
                         }
-                        if let Some(i) = remove {
-                            self.settings.positions.remove(i);
+                        ui.spacing_mut().button_padding.x = 7.0;
+                        if ui.button("×").on_hover_text("Position löschen").clicked() {
+                            remove = Some(i);
                         }
-                    });
-                });
+                        ui.spacing_mut().button_padding.x = 14.0;
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                    }
+                    if shown < all.len() {
+                        ui.add_space(6.0);
+                        ui.menu_button(format!("Weitere ({})", all.len() - shown), |ui| list(ui, shown, &mut remove, &mut go));
+                    }
+                }
+                if let Some((pan, tilt)) = go {
+                    self.go(pan, tilt);
+                }
+                if let Some(i) = remove {
+                    self.settings.positions.remove(i);
+                }
             });
         });
     }
@@ -1922,7 +1972,7 @@ mod tests {
             let union = h.get_all_by_label(name).map(|n| n.rect()).reduce(|a, b| a.union(b)).unwrap();
             all.push((name, union));
         }
-        all.push(("Stopp", h.get_by_label_contains("Stopp   ").rect()));
+        all.push(("Stopp", h.get_by_label_contains("Stopp  ␣").rect()));
         all.push(("Großbild", h.get_by_label("Großbild (F)").rect()));
         all.extend(h.query_by_label("Livebild").map(|n| ("Livebild", n.rect())));
         for (i, (name, r)) in all.iter().enumerate() {
@@ -2098,7 +2148,7 @@ mod tests {
             h.run_steps(3);
             let large = h.get_by_label("Livebild").rect();
             assert!(large.width() > r.width() && h.query_by_label("Blickfeld").is_none());
-            h.get_by_label_contains("Stopp   ");
+            h.get_by_label_contains("Stopp  ␣");
             shot(&mut h, &format!("large-{name}"));
             h.get_by_label("Bewegung sperren");
             h.get_by_label("Großbild beenden (F)").click();
@@ -2282,6 +2332,7 @@ mod tests {
     fn nothing_is_cut_off() {
         for size in [[2324.0, 700.0], [1280.0, 720.0], [900.0, 640.0]] {
             let mut h = harness(true, size);
+            h.state_mut().settings.positions = vec![(134.0, 14.0), (33.0, -2.0)];
             until(&mut h, "telemetry", |s| s.attitude.is_some());
             let ctx = h.ctx.clone();
             let (address, _log) = wifi::tests::fake_camera(true);
@@ -2290,9 +2341,16 @@ mod tests {
             h.run_steps(3);
             shot(&mut h, &format!("layout-{}.png", size[0]));
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(size[0], size[1]));
-            for node in h.query_all_by_role(Role::Button) {
-                let r = node.rect();
-                assert!(screen.expand(0.5).contains_rect(r), "{node:?} cut off at {size:?}: {r:?}");
+            let buttons: Vec<_> = h.query_all_by_role(Role::Button).map(|n| (format!("{n:?}"), n.rect())).collect();
+            for (name, r) in &buttons {
+                assert!(screen.expand(0.5).contains_rect(*r), "{name} cut off at {size:?}: {r:?}");
+            }
+            // Nothing drawn over anything else.
+            for (i, (a, ra)) in buttons.iter().enumerate() {
+                for (b, rb) in &buttons[i + 1..] {
+                    let o = ra.intersect(*rb);
+                    assert!(!o.is_positive() || o.area() < 4.0, "{a} overlaps {b} at {size:?}");
+                }
             }
         }
     }

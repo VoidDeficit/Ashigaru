@@ -342,7 +342,7 @@ pub mod tests {
                     break;
                 }
             }
-            tx.send(log).unwrap();
+            let _ = tx.send(log);
         });
         (address, rx)
     }
