@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Ashigaru
+Comment=Inoffizieller Client für DJI-RS-Gimbals
+Exec=ashigaru
+Icon=camera-video
+Categories=AudioVideo;Video;
+Terminal=false
+StartupWMClass=ashigaru

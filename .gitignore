@@ -1,0 +1,23 @@
+/target
+/vendor/
+*.apk
+*.apks
+*.xapk
+*.pklg
+*.btsnoop
+btsnoop*
+*.pcap
+*.pcapng
+*.cfa
+/captures/
+*.log
+.env*
+.claude/
+tests/snapshots/
+
+
+# Added by cargo
+#
+# already existing elements were commented out
+
+#/target
