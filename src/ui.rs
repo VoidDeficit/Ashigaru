@@ -840,7 +840,7 @@ impl App {
             } else {
                 "Geht nur bei Fokus Manuell oder DMF"
             };
-            ui.add_space(4.0);
+            ui.separator();
             let f = self.settings.focus_step as i16;
             for (text, step) in [("Fokus nah", -f), ("fern", f)] {
                 if ui.add_enabled(manual, Button::new(text)).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
@@ -850,6 +850,7 @@ impl App {
             if let Some(p) = view.settings.iter().find(|p| p.code == sony::ZOOM_SCALE) {
                 ui.label(RichText::new(sony::show(p.code, p.value)).monospace().color(FADED));
             }
+            ui.separator();
             // With the camera area open, everything is in there.
             let quick = !self.camera_settings && ui.available_width() > 640.0;
             for p in view.settings.iter().filter(|p| quick && sony::known(p.code).is_some_and(|k| k.quick)) {
@@ -857,7 +858,7 @@ impl App {
                 setting(ui, camera, p, false);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.selectable_label(self.camera_settings, "Kamera-Einstellungen").clicked() {
+                if ui.add(Button::new("Kamera-Einstellungen").selected(self.camera_settings)).clicked() {
                     self.camera_settings = !self.camera_settings;
                 }
                 if let Some(e) = &view.refused {
@@ -2274,6 +2275,26 @@ mod tests {
         assert_eq!(p[&Param::Deadband], LEVELS[2]);
         assert_eq!(p[&Param::Responsive], 1);
         shot(&mut h, "gimbal-settings.png");
+    }
+
+    /// Every button stays inside the window, wide and narrow.
+    #[test]
+    fn nothing_is_cut_off() {
+        for size in [[2324.0, 700.0], [1280.0, 720.0], [900.0, 640.0]] {
+            let mut h = harness(true, size);
+            until(&mut h, "telemetry", |s| s.attitude.is_some());
+            let ctx = h.ctx.clone();
+            let (address, _log) = wifi::tests::fake_camera(true);
+            h.state_mut().open(&ctx, Source::Wifi { address, id: [7; 16] });
+            wait(&mut h, "settings", |h| h.query_by_label("Tele +").is_some());
+            h.run_steps(3);
+            shot(&mut h, &format!("layout-{}.png", size[0]));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(size[0], size[1]));
+            for node in h.query_all_by_role(Role::Button) {
+                let r = node.rect();
+                assert!(screen.expand(0.5).contains_rect(r), "{node:?} cut off at {size:?}: {r:?}");
+            }
+        }
     }
 
     #[test]
