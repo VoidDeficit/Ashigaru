@@ -15,7 +15,15 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.material3.OutlinedTextField
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -193,10 +201,67 @@ private fun Camera(gimbal: Gimbal, s: GimbalState) {
     }
     DisposableEffect(Unit) { onDispose { detector.close() } }
 
+    // Where the pictures come from: the phone's own camera or the Sony's live view over Wi-Fi.
+    val prefs = remember { context.getSharedPreferences("ashigaru", android.content.Context.MODE_PRIVATE) }
+    var sony by remember { mutableStateOf(prefs.getBoolean("sony", false)) }
+    var host by remember { mutableStateOf(prefs.getString("sony_host", "") ?: "") }
+    var sonyOn by remember { mutableStateOf(false) }
+    var sonyState by remember { mutableStateOf<String?>(null) }
+    var frame by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(sony, sonyOn) {
+        frame = null
+        if (!sony || !sonyOn) return@LaunchedEffect
+        prefs.edit().putString("sony_host", host.trim()).apply()
+        sonyState = "Verbinde … Beim ersten Mal an der Kamera „Kopplung“ wählen und mit OK bestätigen."
+        try {
+            withContext(Dispatchers.IO) {
+                SonyWifi.open(host.trim(), phoneId(prefs)).use { cam ->
+                    sonyState = null
+                    while (isActive) {
+                        val jpeg = cam.picture()
+                        if (jpeg == null) {
+                            delay(30)
+                            continue
+                        }
+                        val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: continue
+                        frame = b
+                        detector.submit(b)
+                    }
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            sonyState = e.message ?: "Verbindung zur Kamera verloren"
+            sonyOn = false
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = !sony, onClick = { sony = false; sonyOn = false; prefs.edit().putBoolean("sony", false).apply() },
+            label = { Text("Handykamera") })
+        FilterChip(selected = sony, onClick = { sony = true; prefs.edit().putBoolean("sony", true).apply() },
+            label = { Text("Sony (WLAN)") })
+    }
+    if (sony) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = host, onValueChange = { host = it }, singleLine = true, enabled = !sonyOn,
+                label = { Text("IP-Adresse der Kamera") }, modifier = Modifier.weight(1f),
+            )
+            if (sonyOn) OutlinedButton(onClick = { sonyOn = false }) { Text("Trennen") }
+            else Button(onClick = { sonyState = null; sonyOn = true }, enabled = host.isNotBlank()) { Text("Verbinden") }
+        }
+        sonyState?.let { Text(it, color = Faded, fontSize = 13.sp) }
+    }
+
     Box(
         Modifier.fillMaxWidth().aspectRatio(3f / 4f).background(Color.Black, RoundedCornerShape(12.dp)),
     ) {
-        AndroidView(
+        if (sony) {
+            frame?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                ?: Text("Kein Bild", color = Faded, modifier = Modifier.align(Alignment.Center))
+        } else AndroidView(
+            onRelease = { ProcessCameraProvider.getInstance(it.context).get().unbindAll() },
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 val view = PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
@@ -294,6 +359,14 @@ private fun Camera(gimbal: Gimbal, s: GimbalState) {
             Text("${(max * 100).toInt()} %", color = Washi, fontSize = 13.sp, modifier = Modifier.width(48.dp))
         }
     }
+}
+
+/** The phone's own id for the camera's pairing list; made once, then kept. */
+private fun phoneId(prefs: android.content.SharedPreferences): ByteArray {
+    prefs.getString("sony_id", null)?.let { return android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
+    val id = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+    prefs.edit().putString("sony_id", android.util.Base64.encodeToString(id, android.util.Base64.NO_WRAP)).apply()
+    return id
 }
 
 /** Where a picture of this aspect sits inside the view with FIT_CENTER. */

@@ -1,0 +1,169 @@
+package dev.ashigaru
+
+import java.io.DataInputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * Sony's PC remote over Wi-Fi (PTP/IP), only what the live picture needs. The same as src/wifi.rs of the
+ * desktop app; protocol knowledge from alpha-wifi-liveview (MIT) and libgphoto2.
+ * Sends nothing but these operations: device info, open and close session, Sony's connect steps, live picture.
+ */
+class SonyWifi private constructor(private val command: Socket, private val event: Socket) : AutoCloseable {
+    private val input = DataInputStream(command.getInputStream())
+    private val output = command.getOutputStream()
+    private var transaction = 0
+
+    companion object {
+        const val PORT = 15740
+        private const val NAME = "Ashigaru"
+        private const val LIVE_VIEW = 0xFFFFC002.toInt()
+        private const val OK = 0x2001
+        private const val LARGEST = 32 shl 20
+
+        /** `id` is what the camera remembers after pairing, so it has to stay the same. */
+        fun open(host: String, id: ByteArray, port: Int = PORT, pairingMs: Int = 90_000): SonyWifi {
+            require(id.size == 16)
+            val command = dial(host, port)
+            try {
+                val name = (NAME + "\u0000").toByteArray(Charsets.UTF_16LE)
+                send(command.getOutputStream(), 1, id + name + le32(0x0001_0000))
+                command.soTimeout = pairingMs
+                val (kind, body) = try {
+                    receive(DataInputStream(command.getInputStream()))
+                } catch (e: SocketTimeoutException) {
+                    throw IOException("Die Kamera hat nicht zugestimmt. Wähle an der Kamera „Kopplung“ und bestätige mit OK")
+                }
+                if (kind != 2 || body.size < 4) throw IOException("Die Kamera lehnt ab. Wähle an der Kamera „Kopplung“ und versuche es erneut.")
+                command.soTimeout = 8000
+
+                val event = dial(host, port)
+                send(event.getOutputStream(), 3, body.copyOfRange(0, 4))
+                event.soTimeout = 8000
+                if (receive(DataInputStream(event.getInputStream())).first != 4) throw IOException("Die Kamera lehnt den zweiten Kanal ab.")
+                event.soTimeout = 0
+                // The camera checks now and then whether we are still here.
+                Thread {
+                    try {
+                        val i = DataInputStream(event.getInputStream())
+                        val o = event.getOutputStream()
+                        while (true) if (receive(i).first == 13) send(o, 14, ByteArray(0))
+                    } catch (_: IOException) {
+                    }
+                }.apply { isDaemon = true }.start()
+
+                val s = SonyWifi(command, event)
+                s.expect(0x1001)
+                s.expect(0x1002, 1)
+                s.expect(0x9201, 1, 0, 0)
+                s.expect(0x9201, 2, 0, 0)
+                val end = System.currentTimeMillis() + 8000
+                while (true) {
+                    val (code, data) = s.run(0x9202, 0x12C)
+                    if (code == OK && data.isNotEmpty()) break
+                    if (System.currentTimeMillis() > end) throw IOException("Die Kamera gibt die Fernbedienung nicht frei.")
+                    Thread.sleep(200)
+                }
+                s.expect(0x9201, 3, 0, 0)
+                return s
+            } catch (e: Exception) {
+                command.close()
+                throw e
+            }
+        }
+
+        private fun dial(host: String, port: Int): Socket {
+            val s = Socket()
+            try {
+                s.connect(InetSocketAddress(host, port), 4000)
+            } catch (e: IOException) {
+                s.close()
+                throw IOException("Keine Kamera unter $host erreichbar")
+            }
+            s.tcpNoDelay = true
+            return s
+        }
+
+        private fun le32(v: Int) = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array()
+
+        internal fun send(o: OutputStream, kind: Int, body: ByteArray) {
+            o.write(le32(body.size + 8) + le32(kind) + body)
+            o.flush()
+        }
+
+        internal fun receive(i: DataInputStream): Pair<Int, ByteArray> {
+            val head = ByteArray(8)
+            i.readFully(head)
+            val b = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+            val length = b.int
+            val kind = b.int
+            if (length < 8 || length > LARGEST) throw IOException("Unverständliche Antwort der Kamera.")
+            val body = ByteArray(length - 8)
+            i.readFully(body)
+            return kind to body
+        }
+
+        /** A live picture starts with the position and the size of the JPEG inside. */
+        fun cut(data: ByteArray): ByteArray? {
+            if (data.size < 8) return null
+            val b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+            val at = b.getInt(0).toLong() and 0xFFFFFFFFL
+            val size = b.getInt(4).toLong() and 0xFFFFFFFFL
+            if (at + size > data.size) return null
+            val jpeg = data.copyOfRange(at.toInt(), (at + size).toInt())
+            return if (jpeg.size >= 2 && jpeg[0] == 0xFF.toByte() && jpeg[1] == 0xD8.toByte()) jpeg else null
+        }
+    }
+
+    /** The next picture as JPEG, or null if the camera has none ready yet. */
+    fun picture(): ByteArray? {
+        val (code, data) = run(0x1009, LIVE_VIEW)
+        return when (code) {
+            OK -> cut(data)
+            0x200F, 0xA009 -> null // too fast, or live view still starting
+            else -> throw IOException("Livebild abgelehnt (Code %04x).".format(code))
+        }
+    }
+
+    private fun expect(op: Int, vararg params: Int) {
+        val (code, _) = run(op, *params)
+        if (code != OK) throw IOException("Die Kamera lehnt Schritt %04x ab (Code %04x).".format(op, code))
+    }
+
+    private fun run(op: Int, vararg params: Int): Pair<Int, ByteArray> {
+        transaction++
+        val req = ByteBuffer.allocate(10 + 4 * params.size).order(ByteOrder.LITTLE_ENDIAN)
+        req.putInt(1).putShort(op.toShort()).putInt(transaction)
+        params.forEach { req.putInt(it) }
+        send(output, 6, req.array())
+        val data = java.io.ByteArrayOutputStream()
+        while (true) {
+            val (kind, body) = receive(input)
+            when {
+                (kind == 10 || kind == 12) && body.size >= 4 -> {
+                    data.write(body, 4, body.size - 4)
+                    if (data.size() > LARGEST) throw IOException("Unerwartet große Antwort der Kamera.")
+                }
+                kind == 7 && body.size >= 2 -> {
+                    val code = (body[0].toInt() and 0xFF) or ((body[1].toInt() and 0xFF) shl 8)
+                    return code to data.toByteArray()
+                }
+            }
+        }
+    }
+
+    override fun close() {
+        try {
+            val req = ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN).putInt(1).putShort(0x1003).putInt(transaction + 1)
+            send(output, 6, req.array())
+        } catch (_: IOException) {
+        }
+        event.close()
+        command.close()
+    }
+}

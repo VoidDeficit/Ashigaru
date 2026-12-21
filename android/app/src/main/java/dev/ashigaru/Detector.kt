@@ -56,8 +56,21 @@ class Detector(context: Context, private val onPeople: (List<Box>, Long, Float) 
         } finally {
             image.close()
         }
+        look(bitmap)
+    }
+
+    /** A picture from elsewhere, such as the Sony's live view. Skipped while the last one is still being looked at. */
+    fun submit(bitmap: Bitmap) {
+        if (busy.compareAndSet(false, true)) look(bitmap)
+    }
+
+    private fun look(bitmap: Bitmap) {
         aspect = bitmap.width.toFloat() / bitmap.height
-        detector.detectAsync(BitmapImageBuilder(bitmap).build(), SystemClock.uptimeMillis())
+        try {
+            detector.detectAsync(BitmapImageBuilder(bitmap).build(), SystemClock.uptimeMillis())
+        } catch (e: Exception) {
+            busy.set(false)
+        }
     }
 
     private fun upright(b: Bitmap, degrees: Int): Bitmap {
