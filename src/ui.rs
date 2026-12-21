@@ -237,7 +237,9 @@ impl eframe::App for App {
                     self.remote_bar(ui);
                 }
                 let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-                self.picture(ui, rect, &s, &mut v);
+                // The picture area and the camera list read top down again.
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+                self.picture(&mut inner, rect, &s, &mut v);
             });
         });
         self.drive(ui.ctx(), &s, v);
@@ -1216,7 +1218,6 @@ impl App {
                 self.wireless(ui);
                 ui.add_space(6.0);
                 ui.label(RichText::new("Sony über Bluetooth").size(20.0).color(WASHI));
-                ui.label(RichText::new("Foto, Aufnahme, Zoom und Fokus. Ohne Bild.").color(FADED));
                 ui.scope(|ui| {
                     ui.set_max_width(ui.available_width().min(560.0));
                     remote_section(&mut self.remote, ui);
@@ -2353,6 +2354,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The camera list reads from the top: first the cameras on the PC, then Wi-Fi.
+    #[test]
+    fn camera_list_reads_top_down() {
+        let mut h = harness(false, [1280.0, 800.0]);
+        h.run_steps(3);
+        let pc = h.get_by_label_contains("Kamera am PC").rect();
+        let wifi = h.get_by_label_contains("Sony über WLAN").rect();
+        assert!(pc.top() < wifi.top(), "upside down: {pc:?} {wifi:?}");
+        shot(&mut h, "camera-list.png");
     }
 
     #[test]
