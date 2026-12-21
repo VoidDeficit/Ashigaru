@@ -21,3 +21,10 @@ tests/snapshots/
 # already existing elements were commented out
 
 #/target
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/*.tflite
+*.jks
+*.keystore
