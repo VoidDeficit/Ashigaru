@@ -113,6 +113,46 @@ class SonyWifi private constructor(private val command: Socket, private val even
             return kind to body
         }
 
+        /**
+         * Addresses that may be the camera on the phone's own hotspot or another local network: every /24
+         * the phone has an IPv4 address in, hotspot interfaces first. Only looked through when the user asks.
+         */
+        fun neighbours(): List<String> {
+            val nets = java.net.NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback }
+                .sortedBy { if (Regex("^(ap|swlan|softap|wlan[1-9])").containsMatchIn(it.name)) 0 else 1 }
+                .flatMap { i -> i.inetAddresses.toList().filterIsInstance<java.net.Inet4Address>().filter { it.isSiteLocalAddress } }
+            val out = LinkedHashSet<String>()
+            for (a in nets) {
+                val b = a.address
+                val own = b[3].toInt() and 0xFF
+                for (n in 1..254) if (n != own) out += "${b[0].toInt() and 0xFF}.${b[1].toInt() and 0xFF}.${b[2].toInt() and 0xFF}.$n"
+            }
+            return out.toList()
+        }
+
+        /** The first of these addresses that takes a connection on the camera port. Only connects, sends nothing. */
+        fun firstOpen(hosts: List<String>, port: Int = PORT, timeoutMs: Int = 400): String? {
+            if (hosts.isEmpty()) return null
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(48)
+            try {
+                val tries = hosts.map { h ->
+                    pool.submit<String?> {
+                        try {
+                            Socket().use { it.connect(InetSocketAddress(h, port), timeoutMs) }
+                            h
+                        } catch (_: IOException) {
+                            null
+                        }
+                    }
+                }
+                // Keep the order: a remembered address listed first wins.
+                return tries.firstNotNullOfOrNull { it.get() }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+
         /** A live picture starts with the position and the size of the JPEG inside. */
         fun cut(data: ByteArray): ByteArray? {
             if (data.size < 8) return null

@@ -489,7 +489,7 @@ private fun GimbalSearch(s: GimbalState) {
     }
 }
 
-private enum class Source(val title: String) { Phone("Handy"), Home("Sony WLAN"), Direct("Sony Direct") }
+private enum class Source(val title: String) { Phone("Handy"), Home("WLAN"), Hotspot("Hotspot"), Direct("Direct") }
 
 /** Shared between the picture and the camera page; the last choice is kept. */
 private val sourceState by lazy {
@@ -502,6 +502,7 @@ private val changed = androidx.compose.runtime.mutableIntStateOf(0)
 @Composable
 private fun SourcePage() {
     var source by sourceState
+    val context = androidx.compose.ui.platform.LocalContext.current
     val on by Hub.sony.on.collectAsState()
     val status by Hub.sony.status.collectAsState()
     var host by remember { mutableStateOf(Hub.prefs.getString("sony_host", "") ?: "") }
@@ -528,6 +529,18 @@ private fun SourcePage() {
                 Hint(
                     "Kamera und Handy im selben WLAN. An der Kamera: Menü › Netzwerk › PC-Fernbedienung ein, " +
                         "Verbindungsart „WLAN-Zugangspunkt“. Die IP steht in den WLAN-Infos der Kamera.",
+                )
+            }
+            Source.Hotspot -> {
+                Secondary("Hotspot-Einstellungen öffnen", modifier = Modifier.fillMaxWidth()) { openHotspotSettings(context) }
+                Connect(on, true) { Hub.sony.startHotspot() }
+                Hint(
+                    "Sony über den Hotspot dieses Handys, ohne Router:\n" +
+                        "1. Hotspot am Handy einschalten (Knopf oben), Name und Passwort merken.\n" +
+                        "2. Kamera: Menü › Netzwerk › PC-Fernbedienung › ein, Verbindungsart „WLAN-Zugangspunkt“.\n" +
+                        "3. Kamera: Menü › Netzwerk › WLAN › Zugangspkt.-Einstlg.: den Hotspot wählen, Passwort eingeben. Nur beim ersten Mal.\n" +
+                        "4. Verbinden: Die App sucht die Kamera im Hotspot selbst.\n" +
+                        "5. Beim ersten Mal an der Kamera „Kopplung“ bestätigen.",
                 )
             }
             Source.Direct -> {
@@ -771,4 +784,17 @@ private fun shownRect(view: Size, aspect: Float): Pair<Offset, Size> {
     val w = min(view.width, view.height * aspect)
     val h = w / aspect
     return Offset((view.width - w) / 2, (view.height - h) / 2) to Size(w, h)
+}
+
+/** Android has no public page for the hotspot; try the usual one, else the network settings. */
+private fun openHotspotSettings(context: android.content.Context) {
+    val tether = android.content.Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings")
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(tether)
+    } catch (_: Exception) {
+        context.startActivity(
+            android.content.Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
 }

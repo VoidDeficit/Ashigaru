@@ -228,6 +228,22 @@ class SonyFeed {
         cm.requestNetwork(request, callback, 60_000)
     }
 
+    /**
+     * Over the phone's own hotspot: the camera joins it like a router's Wi-Fi. Its address is not known,
+     * so look for the camera port among the hotspot's addresses, the last one found first.
+     */
+    fun startHotspot() = start {
+        status.value = "Suche die Kamera im Hotspot …"
+        val last = Hub.prefs.getString("sony_hot_ip", null)
+        val hosts = listOfNotNull(last) + SonyWifi.neighbours().filter { it != last }
+        val host = SonyWifi.firstOpen(hosts)
+            ?: throw java.io.IOException(
+                "Keine Kamera im Hotspot gefunden. Ist der Hotspot an, die Kamera damit verbunden und die PC-Fernbedienung an?",
+            )
+        Hub.prefs.edit().putString("sony_hot_ip", host).apply()
+        open(host, null)
+    }
+
     private fun open(host: String, network: Network?): SonyWifi {
         status.value = "Verbinde mit $host … Beim ersten Mal an der Kamera „Kopplung“ wählen und mit OK bestätigen."
         return SonyWifi.open(host, Hub.phoneId(), bind = { s: Socket -> network?.bindSocket(s) })
