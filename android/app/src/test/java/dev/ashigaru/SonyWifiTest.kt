@@ -66,6 +66,15 @@ class SonyWifiTest {
     }
 
     @Test
+    fun findsTheCameraPortAndKeepsTheOrder() {
+        val server = ServerSocket(0)
+        val closed = ServerSocket(0).run { localPort.also { close() } }
+        assertEquals("127.0.0.1", SonyWifi.firstOpen(listOf("127.0.0.1"), server.localPort, 300))
+        assertNull(SonyWifi.firstOpen(listOf("127.0.0.1"), closed, 300))
+        server.close()
+    }
+
+    @Test
     fun brokenPicturesAreIgnored() {
         assertNull(SonyWifi.cut(byteArrayOf(1, 2, 3)))
         assertNull(SonyWifi.cut(le(8, 100)))
