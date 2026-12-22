@@ -30,6 +30,8 @@ jobs:
           mkdir -p android/app/src/main/assets
           curl -fsSL -o android/app/src/main/assets/efficientdet_lite0.tflite \
             https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite
+          curl -fsSL -o android/app/src/main/assets/efficientdet_lite2.tflite \
+            https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite
           ls -l android/app/src/main/assets
 
       # A fixed signing key from the repository secrets, so each build installs over the last.

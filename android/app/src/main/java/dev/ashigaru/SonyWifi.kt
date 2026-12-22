@@ -27,9 +27,13 @@ class SonyWifi private constructor(private val command: Socket, private val even
         private const val LARGEST = 32 shl 20
 
         /** `id` is what the camera remembers after pairing, so it has to stay the same. */
-        fun open(host: String, id: ByteArray, port: Int = PORT, pairingMs: Int = 90_000): SonyWifi {
+        fun open(
+            host: String, id: ByteArray, port: Int = PORT, pairingMs: Int = 90_000,
+            /** Ties a socket to one network, such as the camera's own Wi-Fi Direct network that has no internet. */
+            bind: (Socket) -> Unit = {},
+        ): SonyWifi {
             require(id.size == 16)
-            val command = dial(host, port)
+            val command = dial(host, port, bind)
             try {
                 val name = (NAME + "\u0000").toByteArray(Charsets.UTF_16LE)
                 send(command.getOutputStream(), 1, id + name + le32(0x0001_0000))
@@ -42,7 +46,7 @@ class SonyWifi private constructor(private val command: Socket, private val even
                 if (kind != 2 || body.size < 4) throw IOException("Die Kamera lehnt ab. Wähle an der Kamera „Kopplung“ und versuche es erneut.")
                 command.soTimeout = 8000
 
-                val event = dial(host, port)
+                val event = dial(host, port, bind)
                 send(event.getOutputStream(), 3, body.copyOfRange(0, 4))
                 event.soTimeout = 8000
                 if (receive(DataInputStream(event.getInputStream())).first != 4) throw IOException("Die Kamera lehnt den zweiten Kanal ab.")
@@ -77,9 +81,10 @@ class SonyWifi private constructor(private val command: Socket, private val even
             }
         }
 
-        private fun dial(host: String, port: Int): Socket {
+        private fun dial(host: String, port: Int, bind: (Socket) -> Unit): Socket {
             val s = Socket()
             try {
+                bind(s)
                 s.connect(InetSocketAddress(host, port), 4000)
             } catch (e: IOException) {
                 s.close()

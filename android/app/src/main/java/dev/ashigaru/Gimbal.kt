@@ -70,6 +70,8 @@ class Gimbal(context: Context) {
         const val TICK_MS = 66L
         const val DEADMAN_MS = 300L
         const val NEUTRAL_TAIL = 5
+        /** Never two frames closer than this, however often the follower asks. */
+        const val MIN_GAP_MS = 30L
     }
 
     private val scanCallback = object : ScanCallback() {
@@ -127,12 +129,17 @@ class Gimbal(context: Context) {
         if (!_state.value.armed) return
         wish = floatArrayOf(pan.coerceIn(-1f, 1f), tilt.coerceIn(-1f, 1f), 0f)
         wishedAt = System.currentTimeMillis()
+        kick.trySend(Unit)
     }
 
     fun stop() {
         wish = floatArrayOf(0f, 0f, 0f)
         wishedAt = 0
+        kick.trySend(Unit)
     }
+
+    /** Wakes the send loop, so a new wish goes out now instead of at the next tick. */
+    private val kick = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     fun center() {
         if (_state.value.armed) send(Duml.Command.Center)
@@ -167,7 +174,11 @@ class Gimbal(context: Context) {
                     neutralTail--
                     send(Duml.Command.Stick(0f, 0f, 0f))
                 }
-                delay(TICK_MS)
+                // Wait for the next tick or a new wish, whichever comes first, but never closer than MIN_GAP_MS.
+                val sent = System.currentTimeMillis()
+                kotlinx.coroutines.withTimeoutOrNull(TICK_MS) { kick.receive() }
+                val gap = System.currentTimeMillis() - sent
+                if (gap < MIN_GAP_MS) delay(MIN_GAP_MS - gap)
             }
         }
     }

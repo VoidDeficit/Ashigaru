@@ -16,6 +16,9 @@ data class Sight(
     val aspect: Float = 4f / 3f,
     val note: String? = null,
     val fps: Float = 0f,
+    /** When the picture arrived, ms of uptime. */
+    val at: Long = 0L,
+    val gpu: Boolean = false,
 )
 
 /**
@@ -24,8 +27,18 @@ data class Sight(
  * tracker ([Mosse]) follows anything, every picture, in milliseconds. The detector corrects the
  * tracker when it recognises the target, and finds it again after the tracker lost it.
  */
-class Vision(context: Context, private val onSight: (Sight) -> Unit) : ImageAnalysis.Analyzer {
-    private val detector = Detector(context) { boxes, _ -> synchronized(this) { found = boxes; foundAt = SystemClock.uptimeMillis() } }
+class Vision(private val context: Context, private val onSight: (Sight) -> Unit) : ImageAnalysis.Analyzer {
+    @Volatile private var detector = make(Model.Fast, 0.35f)
+
+    private fun make(model: Model, threshold: Float) =
+        Detector(context, model, threshold) { boxes, _ -> synchronized(this) { found = boxes; foundAt = SystemClock.uptimeMillis() } }
+
+    /** Switch model or threshold; the old detector is closed. */
+    fun configure(model: Model, threshold: Float) {
+        val old = detector
+        detector = make(model, threshold)
+        old.close()
+    }
     private var found = emptyList<Box>()
     private var foundAt = 0L
 
@@ -60,7 +73,7 @@ class Vision(context: Context, private val onSight: (Sight) -> Unit) : ImageAnal
         val g = toGray(bitmap)
         detector.submit(bitmap)
         val sight = synchronized(this) { step(g, now, bitmap.width.toFloat() / bitmap.height) }
-        onSight(sight)
+        onSight(sight.copy(at = now, gpu = detector.onGpu))
     }
 
     private fun step(g: Gray, now: Long, aspect: Float): Sight {

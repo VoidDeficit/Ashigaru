@@ -39,6 +39,8 @@ data class FollowSettings(
     val deadzone: Float = 0.03f,
     /** How far ahead to steer, in seconds of the target's own movement. */
     val lead: Float = 0.25f,
+    /** How fast the stick may change, in full sticks per second; 0 for no limit. Keeps starts and stops smooth. */
+    val slew: Float = 6f,
     val aimX: Float = 0.5f,
     val aimY: Float = 0.45f,
     val pan: Boolean = true,
@@ -49,23 +51,28 @@ data class FollowSettings(
  * Turns where the target is, and where it is heading, into stick values.
  * Leading by the target's own speed lets the gimbal keep up with fast movement instead of trailing it.
  */
-class Pilot(var settings: FollowSettings = FollowSettings()) {
+class Pilot(@Volatile var settings: FollowSettings = FollowSettings()) {
     private var last: Box? = null
     private var lastAt = 0L
     private var vx = 0f
     private var vy = 0f
+    private val out = FloatArray(2)
 
+    @Synchronized
     fun reset() {
         last = null
         vx = 0f
         vy = 0f
+        out.fill(0f)
     }
 
     /** [pan, tilt] for the target box seen at time `now` (ms). */
+    @Synchronized
     fun steer(b: Box, now: Long): FloatArray {
         val s = settings
+        var dt = 0f
         last?.let { p ->
-            val dt = (now - lastAt) / 1000f
+            dt = (now - lastAt) / 1000f
             if (dt in 0.005f..0.5f) {
                 // Smoothed speed in picture widths per second.
                 vx = 0.6f * vx + 0.4f * (b.cx - p.cx) / dt
@@ -80,8 +87,13 @@ class Pilot(var settings: FollowSettings = FollowSettings()) {
             val beyond = max(abs(off) - s.deadzone, 0f) * sign(off)
             return (beyond * s.gain).coerceIn(-s.max, s.max)
         }
-        val ox = b.cx + vx * s.lead - s.aimX
-        val oy = y + vy * s.lead - s.aimY
-        return floatArrayOf(if (s.pan) axis(ox) else 0f, if (s.tilt) -axis(oy) else 0f)
+        val want = floatArrayOf(
+            if (s.pan) axis(b.cx + vx * s.lead - s.aimX) else 0f,
+            if (s.tilt) -axis(y + vy * s.lead - s.aimY) else 0f,
+        )
+        // Limit how fast the stick may change; the first frame counts as one camera frame.
+        val step = if (s.slew > 0) s.slew * (if (dt in 0.005f..0.5f) dt else 0.066f) else Float.MAX_VALUE
+        for (i in 0..1) out[i] += (want[i] - out[i]).coerceIn(-step, step)
+        return out.copyOf()
     }
 }

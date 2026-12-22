@@ -42,6 +42,15 @@ class FollowTest {
     }
 
     @Test
+    fun startsSmoothly() {
+        val p = Pilot(FollowSettings(slew = 3f, max = 1f))
+        val first = p.steer(box(0.95f, 0.45f), 0)
+        assertTrue("${first[0]}", first[0] <= 3f * 0.066f + 1e-4f)
+        val later = p.steer(box(0.95f, 0.45f), 33)
+        assertTrue(later[0] > first[0] && later[0] - first[0] <= 3f * 0.033f + 1e-4f)
+    }
+
+    @Test
     fun overlap() {
         assertEquals(1f, box(0.5f, 0.5f).iou(box(0.5f, 0.5f)), 1e-5f)
         assertEquals(0f, box(0.2f, 0.2f).iou(box(0.8f, 0.8f)), 1e-5f)
