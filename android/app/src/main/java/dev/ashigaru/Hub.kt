@@ -234,7 +234,13 @@ class SonyFeed {
             }
         }
         direct = callback
-        cm.requestNetwork(request, callback, 60_000)
+        try {
+            cm.requestNetwork(request, callback, 60_000)
+        } catch (e: SecurityException) {
+            status.value = "Keine Berechtigung für WLAN-Geräte in der Nähe. Bitte Ashigaru in den App-Einstellungen erlauben."
+            on.value = false
+            direct = null
+        }
     }
 
     /**

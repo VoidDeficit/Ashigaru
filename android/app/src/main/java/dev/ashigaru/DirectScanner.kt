@@ -20,6 +20,10 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.google.mlkit.vision.barcode.BarcodeScanner
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
@@ -28,9 +32,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Looks at the camera's Wi-Fi Direct info screen with the phone camera and reads it on the device
- * (ML Kit text recognition, bundled model, nothing sent anywhere). Reports as soon as SSID and
- * password are both found; until then it keeps looking.
+ * Looks at the camera's Wi-Fi Direct QR code (or its text page) with the phone camera and reads it
+ * on the device: ML Kit QR decoding and text recognition, bundled models, nothing sent anywhere.
+ * Reports as soon as SSID and password are both found; until then it keeps looking.
  */
 @Composable
 internal fun DirectScanner(onFound: (DirectInfo) -> Unit, modifier: Modifier = Modifier) {
@@ -38,13 +42,15 @@ internal fun DirectScanner(onFound: (DirectInfo) -> Unit, modifier: Modifier = M
     val found = remember { mutableStateOf(DirectInfo()) }
     val report by rememberUpdatedState(onFound)
     val session = remember {
-        ScanSession { text ->
-            val merged = found.value.fill(parseDirectInfo(text))
-            if (merged != found.value) {
-                found.value = merged
-                if (merged.complete) report(merged)
-            }
-        }
+        ScanSession(
+            onInfo = { info ->
+                val merged = found.value.fill(info)
+                if (merged != found.value) {
+                    found.value = merged
+                    if (merged.complete) report(merged)
+                }
+            },
+        )
     }
     DisposableEffect(session) { onDispose { session.close() } }
     AndroidView(
@@ -57,10 +63,13 @@ internal fun DirectScanner(onFound: (DirectInfo) -> Unit, modifier: Modifier = M
     )
 }
 
-/** Camera, analyser and recogniser of one scanning session; closed when the scanner leaves the screen. */
-private class ScanSession(private val onText: (String) -> Unit) {
+/** Camera, analyser, QR decoder and text recogniser of one scanning session; closed when the scanner leaves the screen. */
+private class ScanSession(private val onInfo: (DirectInfo) -> Unit) {
     private val executor = Executors.newSingleThreadExecutor()
     private val recognizer: TextRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val barcode: BarcodeScanner = BarcodeScanning.getClient(
+        BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build(),
+    )
     @Volatile private var provider: ProcessCameraProvider? = null
     @Volatile private var closed = false
     private var bound = false
@@ -82,7 +91,12 @@ private class ScanSession(private val onText: (String) -> Unit) {
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .build()
-                analysis.setAnalyzer(executor, TextAnalyzer(recognizer) { text -> if (!closed) onText(text) })
+                val analyzer = CodeAnalyzer(
+                    recognizer, barcode,
+                    onQr = { raw -> if (!closed) onInfo(parseDirectQr(raw)) },
+                    onText = { text -> if (!closed) onInfo(parseDirectInfo(text)) },
+                )
+                analysis.setAnalyzer(executor, analyzer)
                 p.unbindAll()
                 p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
                 bound = true
@@ -102,12 +116,21 @@ private class ScanSession(private val onText: (String) -> Unit) {
             recognizer.close()
         } catch (_: Exception) {
         }
+        try {
+            barcode.close()
+        } catch (_: Exception) {
+        }
         executor.shutdownNow()
     }
 }
 
-/** Every ~300 ms one picture to the text recogniser; older pictures are dropped. */
-private class TextAnalyzer(private val recognizer: TextRecognizer, private val onText: (String) -> Unit) : ImageAnalysis.Analyzer {
+/** Every ~300 ms one picture: QR decoding and text recognition run side by side. Older pictures are dropped. */
+private class CodeAnalyzer(
+    private val recognizer: TextRecognizer,
+    private val barcode: BarcodeScanner,
+    private val onQr: (String) -> Unit,
+    private val onText: (String) -> Unit,
+) : ImageAnalysis.Analyzer {
     private val busy = AtomicBoolean(false)
     @Volatile private var last = 0L
 
@@ -134,7 +157,11 @@ private class TextAnalyzer(private val recognizer: TextRecognizer, private val o
             busy.set(false)
             return
         }
-        recognizer.process(InputImage.fromBitmap(bitmap, rotation))
+        val input = InputImage.fromBitmap(bitmap, rotation)
+        barcode.process(input)
+            .addOnSuccessListener { codes -> for (code in codes) code.rawValue?.let(onQr) }
+            .addOnFailureListener { }
+        recognizer.process(input)
             .addOnSuccessListener { result -> onText(result.text) }
             .addOnCompleteListener { busy.set(false) }
     }

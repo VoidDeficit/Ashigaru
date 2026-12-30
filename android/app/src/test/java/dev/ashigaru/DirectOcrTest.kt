@@ -81,4 +81,56 @@ class DirectOcrTest {
         assertEquals("DIRECT-AbCd:EfGh", info.ssid)
         assertEquals("Xy12Zz89", info.password)
     }
+
+    @Test
+    fun readsStandardWifiQr() {
+        val info = parseDirectQr("WIFI:T:WPA2;S:DIRECT-BnZ0:ZV-E10;P:aF2PLZ4W;;")
+        assertEquals("DIRECT-BnZ0:ZV-E10", info.ssid)
+        assertEquals("aF2PLZ4W", info.password)
+        assertTrue(info.complete)
+    }
+
+    @Test
+    fun readsWifiQrWithEscapedSemicolon() {
+        val info = parseDirectQr("""WIFI:T:WPA;S:DIRECT-Ab12\;Ef34;P:aF2PLZ4W;;""")
+        assertEquals("DIRECT-Ab12;Ef34", info.ssid)
+        assertEquals("aF2PLZ4W", info.password)
+    }
+
+    @Test
+    fun readsJsonQr() {
+        val info = parseDirectQr("""{"ssid":"DIRECT-BnZ0:ZV-E10","password":"aF2PLZ4W"}""")
+        assertEquals("DIRECT-BnZ0:ZV-E10", info.ssid)
+        assertEquals("aF2PLZ4W", info.password)
+        val spaced = parseDirectQr("""{ "SSID": "DIRECT-Ab12:Ef34", "Password": "Xy12Zz89" }""")
+        assertEquals("DIRECT-Ab12:Ef34", spaced.ssid)
+        assertEquals("Xy12Zz89", spaced.password)
+    }
+
+    @Test
+    fun readsJsonWithOtherKeysInAnyOrder() {
+        val info = parseDirectQr("""{"type":"wifi","pwd":"aF2PLZ4W","ssid":"DIRECT-Ab12:Ef34","model":"ZV-E10"}""")
+        assertEquals("DIRECT-Ab12:Ef34", info.ssid)
+        assertEquals("aF2PLZ4W", info.password)
+    }
+
+    @Test
+    fun readsUrlQueryQr() {
+        val info = parseDirectQr("https://cam.example/direct?ssid=DIRECT-Ab12%3AEf34&password=aF2PLZ4W")
+        assertEquals("DIRECT-Ab12:Ef34", info.ssid)
+        assertEquals("aF2PLZ4W", info.password)
+    }
+
+    @Test
+    fun readsPlainQrText() {
+        val info = parseDirectQr("DIRECT-BnZ0:ZV-E10\naF2PLZ4W")
+        assertEquals("DIRECT-BnZ0:ZV-E10", info.ssid)
+        assertEquals("aF2PLZ4W", info.password)
+    }
+
+    @Test
+    fun ignoresUnrelatedQrContent() {
+        assertEquals(DirectInfo(), parseDirectQr("https://example.com/hello"))
+        assertEquals(DirectInfo(), parseDirectQr(""))
+    }
 }

@@ -89,3 +89,86 @@ fun parseDirectInfo(text: String): DirectInfo {
     }
     return DirectInfo(ssid, pass)
 }
+
+private fun unquote(s: String): String {
+    if ('%' !in s) return s
+    val out = StringBuilder()
+    var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        if (c == '%' && i + 2 < s.length) {
+            val v = s.substring(i + 1, i + 3).toIntOrNull(16)
+            if (v != null) {
+                out.append(v.toChar())
+                i += 3
+                continue
+            }
+        }
+        out.append(c)
+        i++
+    }
+    return out.toString()
+}
+
+/** Fields of a standard Wi-Fi QR code (WIFI:T:WPA;S:...;P:...;;), escapes like \; resolved. */
+private fun wifiQrFields(s: String): Map<String, String> {
+    val body = s.substringAfter(':')
+    val out = LinkedHashMap<String, String>()
+    val cur = StringBuilder()
+    val fields = ArrayList<String>()
+    var esc = false
+    for (ch in body) {
+        when {
+            esc -> {
+                cur.append(ch)
+                esc = false
+            }
+            ch == '\\' -> esc = true
+            ch == ';' -> {
+                fields += cur.toString()
+                cur.clear()
+            }
+            else -> cur.append(ch)
+        }
+    }
+    if (cur.isNotEmpty()) fields += cur.toString()
+    for (f in fields) {
+        val i = f.indexOf(':')
+        if (i > 0) out[f.substring(0, i).uppercase()] = f.substring(i + 1)
+    }
+    return out
+}
+
+/**
+ * Reads what the camera's Wi-Fi Direct QR code holds. Covers the standard Wi-Fi QR code
+ * (WIFI:T:WPA;S:…;P:…;;), JSON or query parameters with ssid/password keys, and plain text.
+ */
+fun parseDirectQr(raw: String): DirectInfo {
+    val text = raw.trim()
+    if (text.isEmpty()) return DirectInfo()
+    var ssid: String? = null
+    var pass: String? = null
+
+    if (text.startsWith("WIFI:", ignoreCase = true)) {
+        val f = wifiQrFields(text)
+        f["S"]?.trim()?.takeIf { it.isNotEmpty() }?.let { ssid = it }
+        f["P"]?.trim()?.takeIf { it.isNotEmpty() }?.let { pass = it }
+    }
+
+    // Quoted JSON, query strings and key=value pairs: drop quotes and backslash escapes, then read the keys.
+    val clean = text.replace("\\\"", "\"").replace("\\\\", "\\").replace("\"", "").replace("'", "")
+    val keySsid = Regex(
+        """(?i)(?:^|[^A-Za-z0-9_])(?:ssid|ssidname|ssid_name|networkname|network_name|essid|netzwerkname|s)\s*[:=]\s*([^,;&\s{}()\[\]|<>]+)""",
+    )
+    val keyPass = Regex(
+        """(?i)(?:^|[^A-Za-z0-9_])(?:password|passwort|passphrase|passwd|pwd|psk|pass|pw|p)\s*[:=]\s*([^,;&\s{}()\[\]|<>]+)""",
+    )
+    if (ssid == null) keySsid.find(clean)?.groupValues?.get(1)?.let { ssid = unquote(it).trimEnd(':', '.', ',', ';') }
+    if (pass == null) keyPass.find(clean)?.groupValues?.get(1)?.let { v ->
+        unquote(v).let { if (plausiblePassword(it)) pass = it }
+    }
+
+    // Plain text: a DIRECT-… name and the 8-character code, wherever they stand.
+    val rest = parseDirectInfo(clean)
+    return DirectInfo(ssid ?: rest.ssid, pass ?: rest.password)
+}

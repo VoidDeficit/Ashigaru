@@ -154,14 +154,14 @@ private fun SourcePage() {
                             },
                         )
                         Text(
-                            "Wi-Fi Direct-Info der Kamera ins Bild nehmen", color = Washi, fontSize = 12.sp, textAlign = TextAlign.Center,
+                            "QR-Code der Kamera ins Bild nehmen", color = Washi, fontSize = 12.sp, textAlign = TextAlign.Center,
                             modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)
                                 .background(Ink.copy(alpha = 0.75f), CircleShape).padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
                     Secondary("Scannen abbrechen", modifier = Modifier.fillMaxWidth()) { scanning = false }
                 } else {
-                    Secondary("Wi-Fi-Direct-Info mit Kamera scannen", enabled = !on, modifier = Modifier.fillMaxWidth()) {
+                    Secondary("QR-Code der Kamera scannen", enabled = !on, modifier = Modifier.fillMaxWidth()) {
                         scanned = false
                         scanning = true
                     }
@@ -175,10 +175,10 @@ private fun SourcePage() {
                     "Ohne Router, Handy und Kamera direkt:\n" +
                         "1. Kamera: Menü › Netzwerk › PC-Fernbedienung › ein.\n" +
                         "2. Dort „Verbindungsart“ auf „Wi-Fi Direct“ stellen.\n" +
-                        "3. „Wi-Fi Direct-Info“ an der Kamera öffnen und hier „Scannen“ tippen, dann die Handy-Kamera " +
-                        "auf den Bildschirm halten: SSID (DIRECT-…) und Passwort werden gelesen und eingetragen. " +
-                        "Von Hand geht es auch.\n" +
-                        "4. Verbinden. Android fragt einmal, ob es sich mit dem Kamera-WLAN verbinden darf: zulassen.\n" +
+                        "3. „Wi-Fi Direct-Infos“ an der Kamera öffnen: unten „Mit QR Code verbinden“ wählen und den " +
+                        "QR-Code hier mit „Scannen“ abfotografieren – SSID und Passwort werden gelesen und eingetragen. " +
+                        "Auch die Passwort-Seite (SSID … / Passwort …) wird gelesen; von Hand geht es ebenso.\n" +
+                        "4. Verbinden. Android fragt einmal nach „WLAN-Geräte in der Nähe“ bzw. dem Kamera-WLAN: zulassen.\n" +
                         "5. Beim ersten Mal an der Kamera „Kopplung“ bestätigen.\n" +
                         "Das normale Internet des Handys läuft währenddessen über mobile Daten weiter.",
                 )

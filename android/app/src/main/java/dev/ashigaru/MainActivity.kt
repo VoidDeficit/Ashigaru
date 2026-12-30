@@ -115,7 +115,10 @@ class MainActivity : ComponentActivity() {
         granted = needed.all { p -> ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED }
     }
 
-    private val needed = arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.CAMERA)
+    private val needed = arrayOf(
+        Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.CAMERA,
+        Manifest.permission.NEARBY_WIFI_DEVICES,
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -145,7 +148,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Text("Ashigaru", color = Washi, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(8.dp))
-                        Text("Braucht Bluetooth für den Gimbal und die Kamera für das Bild.", color = Faded)
+                        Text("Braucht Bluetooth für den Gimbal, die Kamera fürs Bild und WLAN-Geräte in der Nähe für Wi-Fi Direct.", color = Faded)
                         Spacer(Modifier.height(20.dp))
                         Primary("Erlauben", modifier = Modifier.width(240.dp)) { ask.launch(needed + Manifest.permission.POST_NOTIFICATIONS) }
                     }
