@@ -220,11 +220,13 @@ class SonyFeed {
                 val host = lp.dhcpServerAddress?.hostAddress
                     ?: lp.routes.firstNotNullOfOrNull { r -> r.gateway?.takeIf { it is Inet4Address && !it.isAnyLocalAddress }?.hostAddress }
                     ?: "192.168.122.1"
+                status.value = "Mit dem Kamera-WLAN verbunden. Verbinde mit der Kamera unter $host …"
                 start(keepDirect = true) { open(host, network) }
             }
 
             override fun onUnavailable() {
-                status.value = "Kamera-WLAN nicht gefunden oder abgelehnt. Name und Passwort prüfen."
+                status.value = "Kamera-WLAN „${ssid.trim()}“ nicht gefunden oder abgelehnt. Passwort mit „Zeigen“ prüfen, " +
+                    "WLAN-Geräte in der Nähe erlauben und an der Kamera PC-Fernbedienung › Wi-Fi Direct einschalten."
                 on.value = false
             }
 

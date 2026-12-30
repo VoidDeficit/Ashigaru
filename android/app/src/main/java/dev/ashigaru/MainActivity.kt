@@ -214,6 +214,9 @@ private fun SidePanel(
     s: GimbalState, tab: Tab, onTab: (Tab) -> Unit, settingsPart: SettingsPart, onSettingsPart: (SettingsPart) -> Unit,
     onOpenSettings: (SettingsPart) -> Unit, modifier: Modifier, wide: Boolean,
 ) {
+    val scroll = rememberScrollState()
+    // Each tab starts at its top; otherwise a scrolled page leaves the next one cut off.
+    LaunchedEffect(tab, settingsPart) { scroll.scrollTo(0) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Header(s, compact = !wide)
         Segments(
@@ -221,7 +224,7 @@ private fun SidePanel(
             fontSize = if (wide) 13.sp else 11.sp,
         ) { onTab(it) }
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when (tab) {

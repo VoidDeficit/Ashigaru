@@ -107,6 +107,8 @@ private fun SourcePage() {
             source = it
             Hub.prefs.edit().putString("source", it.name).apply()
         }
+        // Right under the source choices, so a refusal or error is never hidden below the help text.
+        status?.let { Text(it, color = Blush, fontSize = 12.sp) }
         when (source) {
             Source.Phone -> {
                 Flag("Frontkamera", "Statt der Rückkamera", "front", false)
@@ -184,7 +186,6 @@ private fun SourcePage() {
                 )
             }
         }
-        status?.let { Text(it, color = Blush, fontSize = 12.sp) }
     }
 }
 
@@ -196,11 +197,20 @@ private fun Connect(on: Boolean, ready: Boolean, go: () -> Unit) {
 
 @Composable
 private fun Field(label: String, value: String, enabled: Boolean, type: KeyboardType, secret: Boolean = false, set: (String) -> Unit) {
+    var shown by remember { mutableStateOf(false) }
+    val reveal: (@Composable () -> Unit)? = if (secret) {
+        {
+            TextButton(onClick = { shown = !shown }, enabled = enabled) {
+                Text(if (shown) "Verbergen" else "Zeigen", color = Brass, fontSize = 12.sp)
+            }
+        }
+    } else null
     OutlinedTextField(
         value = value, onValueChange = set, singleLine = true, enabled = enabled, label = { Text(label) },
         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp),
         keyboardOptions = KeyboardOptions(keyboardType = type),
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        visualTransformation = if (secret && !shown) PasswordVisualTransformation() else VisualTransformation.None,
+        trailingIcon = reveal,
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = Brass, unfocusedBorderColor = Seam, cursorColor = Brass, focusedLabelColor = Brass,
             focusedContainerColor = Ink, unfocusedContainerColor = Ink, disabledContainerColor = Ink,
