@@ -8,6 +8,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 
 /**
  * Sony's PC remote over Wi-Fi (PTP/IP), only what the live picture needs. The same as src/wifi.rs of the
@@ -68,7 +69,7 @@ class SonyWifi private constructor(private val command: Socket, private val even
                 s.expect(0x9201, 2, 0, 0)
                 val end = System.currentTimeMillis() + 8000
                 while (true) {
-                    val (code, data) = s.run(0x9202, 0x12C)
+                    val (code, data) = s.run(0x9202, intArrayOf(0x12C))
                     if (code == OK && data.isNotEmpty()) break
                     if (System.currentTimeMillis() > end) throw IOException("Die Kamera gibt die Fernbedienung nicht frei.")
                     Thread.sleep(200)
@@ -166,8 +167,9 @@ class SonyWifi private constructor(private val command: Socket, private val even
     }
 
     /** The next picture as JPEG, or null if the camera has none ready yet. */
+    @Synchronized
     fun picture(): ByteArray? {
-        val (code, data) = run(0x1009, LIVE_VIEW)
+        val (code, data) = run(0x1009, intArrayOf(LIVE_VIEW))
         return when (code) {
             OK -> cut(data)
             0x200F, 0xA009 -> null // too fast, or live view still starting
@@ -175,17 +177,71 @@ class SonyWifi private constructor(private val command: Socket, private val even
         }
     }
 
+    /** Settings that changed since the last call. The first call returns all of them. */
+    @Synchronized
+    fun settings(): List<Prop> {
+        val (code, data) = run(0x9209)
+        if (code != OK) return emptyList()
+        return try {
+            SonyProps.parse(data)
+        } catch (_: IllegalArgumentException) {
+            emptyList()
+        }
+    }
+
+    /** Changes a setting. Only to a value the camera offers right now. */
+    @Synchronized
+    fun set(prop: Prop, value: Long) {
+        if (!prop.accepts(value)) throw IOException("Wert wird nicht angeboten")
+        val data = SonyProps.encode(prop.typ, value) ?: throw IOException("Unbekannter Datentyp")
+        check(0x9205, intArrayOf(prop.code, 1), data)
+    }
+
+    /** One step up or down, for settings the camera only lets step. */
+    @Synchronized
+    fun step(prop: Prop, up: Boolean) {
+        if (!prop.settable() || prop.getset != 0) throw IOException("Lässt sich nicht schrittweise ändern")
+        check(0x9207, intArrayOf(prop.code, 1), byteArrayOf(if (up) 1 else 0xFF.toByte()))
+    }
+
+    /** Zooms in (positive), out (negative) or stops (0). The size is the speed level, at most 8. Keeps going until told to stop. */
+    @Synchronized
+    fun zoom(level: Int) {
+        if (abs(level) > 8) throw IOException("Zoomstufe zu groß")
+        check(0x9207, intArrayOf(SonyProps.ZOOM_OPERATION, 1), byteArrayOf(level.toByte()))
+    }
+
+    /** Moves the focus by a step: negative nearer, positive further. Needs manual focus on the camera. */
+    @Synchronized
+    fun focus(step: Int) {
+        if (step == 0 || abs(step) > 7) throw IOException("Fokusschritt außerhalb von −7 bis 7")
+        check(0x9207, intArrayOf(SonyProps.NEAR_FAR, 1), byteArrayOf((step and 0xFF).toByte(), ((step shr 8) and 0xFF).toByte()))
+    }
+
+    private fun check(op: Int, params: IntArray, data: ByteArray) {
+        val (code, _) = run(op, params, data)
+        if (code != OK) throw IOException("Die Kamera lehnt ab (Code %04x).".format(code))
+    }
+
     private fun expect(op: Int, vararg params: Int) {
-        val (code, _) = run(op, *params)
+        val (code, _) = run(op, params)
         if (code != OK) throw IOException("Die Kamera lehnt Schritt %04x ab (Code %04x).".format(op, code))
     }
 
-    private fun run(op: Int, vararg params: Int): Pair<Int, ByteArray> {
+    @Synchronized
+    private fun run(op: Int, params: IntArray = IntArray(0), out: ByteArray? = null): Pair<Int, ByteArray> {
         transaction++
+        val id = transaction
         val req = ByteBuffer.allocate(10 + 4 * params.size).order(ByteOrder.LITTLE_ENDIAN)
-        req.putInt(1).putShort(op.toShort()).putInt(transaction)
+        // Data phase: 1 none or to us, 2 to the camera.
+        req.putInt(if (out != null) 2 else 1).putShort(op.toShort()).putInt(id)
         params.forEach { req.putInt(it) }
         send(output, 6, req.array())
+        if (out != null) {
+            val head = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(id).putLong(out.size.toLong()).array()
+            send(output, 9, head)
+            send(output, 12, le32(id) + out)
+        }
         val data = java.io.ByteArrayOutputStream()
         while (true) {
             val (kind, body) = receive(input)
@@ -202,6 +258,7 @@ class SonyWifi private constructor(private val command: Socket, private val even
         }
     }
 
+    @Synchronized
     override fun close() {
         try {
             val req = ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN).putInt(1).putShort(0x1003).putInt(transaction + 1)

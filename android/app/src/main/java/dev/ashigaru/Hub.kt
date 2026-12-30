@@ -21,6 +21,7 @@ import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -176,9 +177,17 @@ class SonyFeed {
     val status = MutableStateFlow<String?>(null)
     val frame = MutableStateFlow<Bitmap?>(null)
 
+    /** Every camera setting reported so far, by its PTP code. Empty until the camera answers. */
+    val props = MutableStateFlow<Map<Int, Prop>>(emptyMap())
+
+    /** The last refusal or error from a setting change or control. */
+    val reply = MutableStateFlow<String?>(null)
+
     /** Each connection has its own number, so a closing one never touches the next. */
     @Volatile private var generation = 0
     @Volatile private var cam: SonyWifi? = null
+    @Volatile private var zoomingAt = 0L
+    private val orders = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var direct: ConnectivityManager.NetworkCallback? = null
     private val latest = ArrayBlockingQueue<Bitmap>(1)
 
@@ -259,7 +268,16 @@ class SonyFeed {
                     if (mine != generation) return@use
                     cam = c
                     status.value = null
+                    reply.value = null
+                    var polled = 0L
                     while (mine == generation) {
+                        // Settings only change now and then; ask again about once a second.
+                        val now = System.currentTimeMillis()
+                        if (now - polled >= 700) {
+                            polled = now
+                            val changed = c.settings()
+                            if (changed.isNotEmpty()) props.value = props.value + changed.associateBy { it.code }
+                        }
                         val jpeg = c.picture()
                         if (jpeg == null) {
                             Thread.sleep(15)
@@ -279,6 +297,8 @@ class SonyFeed {
                     cam = null
                     on.value = false
                     frame.value = null
+                    props.value = emptyMap()
+                    reply.value = null
                     generation++
                 }
             }
@@ -289,6 +309,62 @@ class SonyFeed {
                 Hub.vision.submit(b)
             }
         }, "sony-look").apply { isDaemon = true }.start()
+    }
+
+    // ---- Camera settings and controls, always sent one after the other ----
+
+    /** Changes a setting, but only to a value the camera itself offers right now. */
+    fun set(code: Int, value: Long) {
+        val p = props.value[code]
+        if (p == null || !p.accepts(value)) {
+            reply.value = "Wert wird nicht angeboten"
+            return
+        }
+        order { it.set(p, value) }
+    }
+
+    fun step(code: Int, up: Boolean) {
+        val p = props.value[code]
+        if (p == null || !p.settable() || p.getset != 0) {
+            reply.value = "Lässt sich nicht schrittweise ändern"
+            return
+        }
+        order { it.step(p, up) }
+    }
+
+    /** Zooms while held: level is the speed 1..8 with a sign, 0 stops. Stops by itself 0.35 s after the last call. */
+    fun zoom(level: Int) {
+        if (kotlin.math.abs(level) > 8) return
+        zoomingAt = System.currentTimeMillis()
+        order { it.zoom(level) }
+        if (level != 0) {
+            orders.launch {
+                delay(350)
+                if (System.currentTimeMillis() - zoomingAt >= 350) order { it.zoom(0) }
+            }
+        }
+    }
+
+    /** One focus step while held: negative nearer, positive further, at most 7. Needs manual focus on the camera. */
+    fun focus(step: Int) {
+        if (step == 0 || kotlin.math.abs(step) > 7) return
+        order { it.focus(step) }
+    }
+
+    private fun order(block: (SonyWifi) -> Unit) {
+        val c = cam
+        if (c == null) {
+            reply.value = "Keine Kamera verbunden"
+            return
+        }
+        orders.launch {
+            try {
+                block(c)
+                reply.value = null
+            } catch (e: Exception) {
+                reply.value = e.message ?: "Die Kamera hat abgelehnt."
+            }
+        }
     }
 
     fun stop() {
@@ -305,6 +381,8 @@ class SonyFeed {
         }
         direct = null
         on.value = false
+        props.value = emptyMap()
+        reply.value = null
     }
 }
 

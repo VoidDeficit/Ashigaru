@@ -26,10 +26,10 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,14 +41,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -82,10 +79,9 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -98,18 +94,19 @@ import java.util.concurrent.Executors
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 // The desktop app's palette, so both look alike.
-private val Ink = Color(0xFF131925)
-private val Cloth = Color(0xFF1C2535)
-private val Fold = Color(0xFF29354A)
-private val Seam = Color(0xFF3E4E69)
-private val Washi = Color(0xFFECE7DB)
-private val Faded = Color(0xFF9DA9BC)
-private val Vermilion = Color(0xFFC83A24)
-private val Blush = Color(0xFFFF9E8A)
-private val Brass = Color(0xFFE9B558)
-private val Corner = RoundedCornerShape(14.dp)
+internal val Ink = Color(0xFF131925)
+internal val Cloth = Color(0xFF1C2535)
+internal val Fold = Color(0xFF29354A)
+internal val Seam = Color(0xFF3E4E69)
+internal val Washi = Color(0xFFECE7DB)
+internal val Faded = Color(0xFF9DA9BC)
+internal val Vermilion = Color(0xFFC83A24)
+internal val Blush = Color(0xFFFF9E8A)
+internal val Brass = Color(0xFFE9B558)
+internal val Corner = RoundedCornerShape(14.dp)
 
 class MainActivity : ComponentActivity() {
     private var granted by mutableStateOf(false)
@@ -170,76 +167,114 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val title: String) { Follow("Folgen"), Steer("Steuern"), Source("Kamera"), More("Mehr") }
+private enum class Tab(val title: String) { Follow("Folgen"), Steer("Steuern"), Camera("Kamera"), Settings("Einstellungen") }
+
+private enum class SettingsPart(val title: String) {
+    Follow("Verfolgung"), Detect("Erkennung"), Gimbal("Gimbal"), Camera("Kamera")
+}
 
 @Composable
 private fun App() {
     val s by Hub.gimbal.state.collectAsState()
     var tab by remember { mutableStateOf(if (s.connected == null) Tab.Steer else Tab.Follow) }
-    Row(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Left: the picture, as large as the height allows.
-        Picture(s, Modifier.fillMaxHeight().weight(1.55f))
-        // Right: status, tabs, the chosen page, and a stop button that is always there.
-        Column(Modifier.fillMaxHeight().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Header(s)
-            Segments(Tab.entries.map { it.title to it }, tab) { tab = it }
-            Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when (tab) {
-                    Tab.Follow -> FollowPage()
-                    Tab.Steer -> SteerPage(s)
-                    Tab.Source -> SourcePage()
-                    Tab.More -> MorePage()
-                }
-                Text(
-                    "Inoffiziell, nicht mit DJI oder Sony verbunden.", color = Faded, fontSize = 10.sp,
-                    modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+    var settingsPart by remember { mutableStateOf(SettingsPart.Follow) }
+    val openSettings: (SettingsPart) -> Unit = { part ->
+        settingsPart = part
+        tab = Tab.Settings
+    }
+    // Landscape and portrait: side by side when there is width, picture on top when there is height.
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
+        if (maxWidth > maxHeight) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Picture(s, Modifier.fillMaxHeight().weight(1.55f))
+                SidePanel(
+                    s, tab, { tab = it }, settingsPart, { settingsPart = it }, openSettings,
+                    Modifier.fillMaxHeight().weight(1f), wide = true,
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    Modifier.weight(1f).height(48.dp).background(Cloth, RoundedCornerShape(10.dp)).border(1.dp, Fold, RoundedCornerShape(10.dp))
-                        .padding(start = 12.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Bewegung", color = if (s.connected != null) Washi else Faded, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = s.armed, onCheckedChange = { Hub.gimbal.arm(it) }, enabled = s.connected != null,
-                        colors = SwitchDefaults.colors(checkedThumbColor = Ink, checkedTrackColor = Brass, uncheckedTrackColor = Ink),
-                    )
-                }
-                Button(
-                    onClick = { Hub.letGo(); Hub.gimbal.stop() }, modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Vermilion, contentColor = Color.White),
-                ) { Text("Stopp", fontWeight = FontWeight.SemiBold) }
+        } else {
+            // A 4:3 picture as wide as the screen, but never more than a bit under half the height.
+            val pictureHeight = (maxWidth * 0.75f).coerceAtMost(maxHeight * 0.42f)
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Picture(s, Modifier.fillMaxWidth().height(pictureHeight))
+                SidePanel(
+                    s, tab, { tab = it }, settingsPart, { settingsPart = it }, openSettings,
+                    Modifier.fillMaxWidth().weight(1f), wide = false,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun Header(s: GimbalState) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("Ashigaru", color = Washi, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+private fun SidePanel(
+    s: GimbalState, tab: Tab, onTab: (Tab) -> Unit, settingsPart: SettingsPart, onSettingsPart: (SettingsPart) -> Unit,
+    onOpenSettings: (SettingsPart) -> Unit, modifier: Modifier, wide: Boolean,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Header(s, compact = !wide)
+        Segments(
+            Tab.entries.map { it.title to it }, tab,
+            fontSize = if (wide) 13.sp else 11.sp,
+        ) { onTab(it) }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (tab) {
+                Tab.Follow -> FollowPage { onOpenSettings(SettingsPart.Follow) }
+                Tab.Steer -> SteerPage(s) { onOpenSettings(SettingsPart.Gimbal) }
+                Tab.Camera -> CameraPage()
+                Tab.Settings -> SettingsPage(s, settingsPart, onSettingsPart)
+            }
             Text(
-                s.connected ?: s.connecting?.let { "Verbinde mit $it …" } ?: if (s.scanning) "Suche Gimbal …" else "Kein Gimbal verbunden",
-                color = Faded, fontSize = 12.sp, maxLines = 1,
+                "Inoffiziell, nicht mit DJI oder Sony verbunden.", color = Faded, fontSize = 10.sp,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             )
         }
-        Pill(
-            when {
-                s.connected == null -> "Getrennt"
-                s.armed -> "Bewegung frei"
-                else -> "Gesperrt"
-            },
-            if (s.armed) Brass else Faded,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.weight(1f).height(48.dp).background(Cloth, RoundedCornerShape(10.dp)).border(1.dp, Fold, RoundedCornerShape(10.dp))
+                    .padding(start = 12.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Bewegung", color = if (s.connected != null) Washi else Faded, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = s.armed, onCheckedChange = { Hub.gimbal.arm(it) }, enabled = s.connected != null,
+                    colors = SwitchDefaults.colors(checkedThumbColor = Ink, checkedTrackColor = Brass, uncheckedTrackColor = Ink),
+                )
+            }
+            Button(
+                onClick = { Hub.letGo(); Hub.gimbal.stop() }, modifier = Modifier.weight(1f).height(48.dp),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Vermilion, contentColor = Color.White),
+            ) { Text("Stopp", fontWeight = FontWeight.SemiBold) }
+        }
     }
-    s.message?.let { Text(it, color = Blush, fontSize = 12.sp) }
+}
+
+@Composable
+private fun Header(s: GimbalState, compact: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Ashigaru", color = Washi, fontSize = if (compact) 16.sp else 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    s.connected ?: s.connecting?.let { "Verbinde mit $it …" } ?: if (s.scanning) "Suche Gimbal …" else "Kein Gimbal verbunden",
+                    color = Faded, fontSize = 12.sp, maxLines = 1,
+                )
+            }
+            Pill(
+                when {
+                    s.connected == null -> "Getrennt"
+                    s.armed -> "Bewegung frei"
+                    else -> "Gesperrt"
+                },
+                if (s.armed) Brass else Faded,
+            )
+        }
+        s.message?.let { Text(it, color = Blush, fontSize = 12.sp) }
+    }
 }
 
 // ---------------- Picture ----------------
@@ -261,7 +296,7 @@ private fun Picture(s: GimbalState, modifier: Modifier) {
         if (source != Source.Phone) {
             frame?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                 ?: Text(
-                    if (sonyOn) "Warte auf Bild …" else "Sony verbinden: rechts unter „Kamera“",
+                    if (sonyOn) "Warte auf Bild …" else "Sony verbinden: unter „Kamera“",
                     color = Faded, modifier = Modifier.align(Alignment.Center),
                 )
         } else androidx.compose.runtime.key(front) {
@@ -420,31 +455,40 @@ private fun Overlay(sight: Sight, following: Boolean, showBoxes: Boolean, pick: 
 // ---------------- Pages ----------------
 
 @Composable
-private fun FollowPage() {
-    Card("TEMPO") {
-        Level("Höchsttempo", "max", 0.6f, 0.1f..1f) { "${(it * 100).toInt()} %" }
-        Level("Biss", "gain", 2.2f, 0.8f..4f) { "%.1f×".format(it) }
-        Level("Vorhalt", "lead", 0.25f, 0f..0.6f) { "%.2f s".format(it) }
-        Level("Anfahren", "slew", 6f, 1f..15f) { "%.0f".format(it) }
-        Hint(
-            "Biss: wie stark er auf Abstand zur Mitte reagiert. Vorhalt: wie weit er vorausschaut, damit er " +
-                "schnellen Bewegungen nicht hinterherhinkt. Anfahren: wie ruckartig er losfährt und bremst. " +
-                "Pendelt er, nimm Biss oder Vorhalt zurück.",
+private fun FollowPage(onSettings: () -> Unit) {
+    val sight by Hub.sight.collectAsState()
+    val following by Hub.following.collectAsState()
+    val note by Hub.note.collectAsState()
+    Card("VERFOLGEN") {
+        Text(
+            if (following) "Aktiv" else "Aus", color = if (following) Brass else Faded,
+            fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
         )
+        Text(
+            when {
+                following && sight.target != null ->
+                    "Ziel: " + (sight.target?.label?.let(::kind)?.takeIf { it.isNotEmpty() } ?: "Ziel")
+                following -> "Suche Ziel …"
+                else -> "Tippe im Bild auf eine Person oder ein Ding oder zieh einen Rahmen darum."
+            },
+            color = Faded, fontSize = 13.sp, lineHeight = 18.sp,
+        )
+        note?.let { Text(it, color = Blush, fontSize = 12.sp) }
+        if (following) Primary("Loslassen", modifier = Modifier.fillMaxWidth()) { Hub.letGo() }
     }
-    Card("ACHSEN") {
-        Flag("Schwenken", "Links und rechts folgen", "pan", true)
-        Flag("Neigen", "Hoch und runter folgen", "tilt", true)
+    Card("SO GEHT'S") {
+        Hint("1. Bild wählen: Handy, Sony per WLAN, Hotspot oder Wi-Fi Direct.")
+        Hint("2. Im Bild auf das Ziel tippen oder einen Rahmen darum ziehen.")
+        Hint("3. Unten „Bewegung“ freigeben. „Stopp“ beendet Verfolgung und Bewegung sofort.")
     }
-    Card("BILDAUSSCHNITT") {
-        Level("Zielhöhe", "aimY", 0.45f, 0.2f..0.8f) { "${(it * 100).toInt()} %" }
-        Level("Ruhezone", "deadzone", 0.03f, 0f..0.15f) { "${(it * 100).toInt()} %" }
-        Hint("Zielhöhe: wo im Bild das Ziel stehen soll, von oben gemessen. Ruhezone: so weit darf es wandern, bevor er nachführt.")
+    Card("FEINEINSTELLUNG") {
+        Hint("Tempo, Achsen, Bildausschnitt und Geduld stehen unter „Einstellungen“ › Verfolgung.")
+        Secondary("Verfolgung einstellen", modifier = Modifier.fillMaxWidth(), onClick = onSettings)
     }
 }
 
 @Composable
-private fun SteerPage(s: GimbalState) {
+private fun SteerPage(s: GimbalState, onGimbalSettings: () -> Unit) {
     if (s.connected == null) GimbalSearch(s)
     else {
         Card("HAND") {
@@ -461,10 +505,9 @@ private fun SteerPage(s: GimbalState) {
             }
         }
         Card("GIMBAL") {
-            Setting("Folgetempo", Duml.Param.FollowSpeed, listOf("Langsam", "Mittel", "Schnell"), Duml.LEVELS.toList(), s)
-            Setting("Totzone", Duml.Param.Deadband, listOf("Klein", "Mittel", "Groß"), Duml.LEVELS.toList(), s)
-            Setting("Folgeverhalten", Duml.Param.Responsive, listOf("Sanft", "Direkt"), listOf(0, 1), s)
-            Toggle("Schlafmodus", null, s.asleep == true) { Hub.gimbal.sleep(it) }
+            Toggle("Schlafmodus", "Motoren aus, Bewegung gesperrt", s.asleep == true) { Hub.gimbal.sleep(it) }
+            Hint("Folgetempo, Totzone und Folgeverhalten stehen unter „Einstellungen“ › Gimbal.")
+            Secondary("Gimbal-Einstellungen", modifier = Modifier.fillMaxWidth(), onClick = onGimbalSettings)
         }
     }
 }
@@ -489,104 +532,52 @@ private fun GimbalSearch(s: GimbalState) {
     }
 }
 
-private enum class Source(val title: String) { Phone("Handy"), Home("WLAN"), Hotspot("Hotspot"), Direct("Direct") }
-
-/** Shared between the picture and the camera page; the last choice is kept. */
-private val sourceState by lazy {
-    mutableStateOf(Source.entries.firstOrNull { it.name == Hub.prefs.getString("source", null) } ?: Source.Phone)
-}
-
-/** Counts switch changes, so what depends on them is drawn again. */
-private val changed = androidx.compose.runtime.mutableIntStateOf(0)
-
 @Composable
-private fun SourcePage() {
-    var source by sourceState
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val on by Hub.sony.on.collectAsState()
-    val status by Hub.sony.status.collectAsState()
-    var host by remember { mutableStateOf(Hub.prefs.getString("sony_host", "") ?: "") }
-    var ssid by remember { mutableStateOf(Hub.prefs.getString("sony_ssid", "") ?: "") }
-    var pass by remember { mutableStateOf(Hub.prefs.getString("sony_pass", "") ?: "") }
-
-    Card("BILDQUELLE") {
-        Segments(Source.entries.map { it.title to it }, source) {
-            if (it != source) Hub.sony.stop()
-            source = it
-            Hub.prefs.edit().putString("source", it.name).apply()
+private fun SettingsPage(s: GimbalState, part: SettingsPart, onPart: (SettingsPart) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Segments(SettingsPart.entries.map { it.title to it }, part, fontSize = 12.sp) { onPart(it) }
+        when (part) {
+            SettingsPart.Follow -> FollowSettings()
+            SettingsPart.Detect -> DetectSettings()
+            SettingsPart.Gimbal -> GimbalSettings(s)
+            SettingsPart.Camera -> CameraSettings()
         }
-        when (source) {
-            Source.Phone -> {
-                Flag("Frontkamera", "Statt der Rückkamera", "front", false)
-                Hint("Das Handy sitzt selbst auf dem Gimbal und liefert das Bild.")
-            }
-            Source.Home -> {
-                Field("IP der Kamera", host, !on, KeyboardType.Uri) { host = it }
-                Connect(on, host.isNotBlank()) {
-                    Hub.prefs.edit().putString("sony_host", host.trim()).apply()
-                    Hub.sony.startHome(host)
-                }
-                Hint(
-                    "Kamera und Handy im selben WLAN. An der Kamera: Menü › Netzwerk › PC-Fernbedienung ein, " +
-                        "Verbindungsart „WLAN-Zugangspunkt“. Die IP steht in den WLAN-Infos der Kamera.",
-                )
-            }
-            Source.Hotspot -> {
-                Secondary("Hotspot-Einstellungen öffnen", modifier = Modifier.fillMaxWidth()) { openHotspotSettings(context) }
-                Connect(on, true) { Hub.sony.startHotspot() }
-                Hint(
-                    "Sony über den Hotspot dieses Handys, ohne Router:\n" +
-                        "1. Hotspot am Handy einschalten (Knopf oben), Name und Passwort merken.\n" +
-                        "2. Kamera: Menü › Netzwerk › PC-Fernbedienung › ein, Verbindungsart „WLAN-Zugangspunkt“.\n" +
-                        "3. Kamera: Menü › Netzwerk › WLAN › Zugangspkt.-Einstlg.: den Hotspot wählen, Passwort eingeben. Nur beim ersten Mal.\n" +
-                        "4. Verbinden: Die App sucht die Kamera im Hotspot selbst.\n" +
-                        "5. Beim ersten Mal an der Kamera „Kopplung“ bestätigen.",
-                )
-            }
-            Source.Direct -> {
-                Field("WLAN-Name (SSID) der Kamera", ssid, !on, KeyboardType.Text) { ssid = it }
-                Field("Passwort", pass, !on, KeyboardType.Password, secret = true) { pass = it }
-                Connect(on, ssid.isNotBlank()) {
-                    Hub.prefs.edit().putString("sony_ssid", ssid.trim()).putString("sony_pass", pass).apply()
-                    Hub.sony.startDirect(ssid, pass)
-                }
-                Hint(
-                    "Ohne Router, Handy und Kamera direkt:\n" +
-                        "1. Kamera: Menü › Netzwerk › PC-Fernbedienung › ein.\n" +
-                        "2. Dort „Verbindungsart“ auf „Wi-Fi Direct“ stellen.\n" +
-                        "3. „Wi-Fi Direct-Info“ öffnen: Name (DIRECT-…) und Passwort hier eintragen.\n" +
-                        "4. Verbinden. Android fragt einmal, ob es sich mit dem Kamera-WLAN verbinden darf: zulassen.\n" +
-                        "5. Beim ersten Mal an der Kamera „Kopplung“ bestätigen.\n" +
-                        "Das normale Internet des Handys läuft währenddessen über mobile Daten weiter.",
-                )
-            }
-        }
-        status?.let { Text(it, color = Blush, fontSize = 12.sp) }
     }
 }
 
 @Composable
-private fun Connect(on: Boolean, ready: Boolean, go: () -> Unit) {
-    if (on) Secondary("Trennen", modifier = Modifier.fillMaxWidth()) { Hub.sony.stop() }
-    else Primary("Verbinden", enabled = ready, modifier = Modifier.fillMaxWidth(), onClick = go)
+private fun FollowSettings() {
+    Card("TEMPO") {
+        Level("Höchsttempo", "max", 0.6f, 0.1f..1f) { "${(it * 100).toInt()} %" }
+        Level("Biss", "gain", 2.2f, 0.8f..4f) { "%.1f×".format(it) }
+        Level("Vorhalt", "lead", 0.25f, 0f..0.6f) { "%.2f s".format(it) }
+        Level("Anfahren", "slew", 6f, 1f..15f) { "%.0f".format(it) }
+        Hint(
+            "Biss: wie stark er auf Abstand zur Mitte reagiert. Vorhalt: wie weit er vorausschaut, damit er " +
+                "schnellen Bewegungen nicht hinterherhinkt. Anfahren: wie ruckartig er losfährt und bremst. " +
+                "Pendelt er, nimm Biss oder Vorhalt zurück.",
+        )
+    }
+    Card("ACHSEN") {
+        Flag("Schwenken", "Links und rechts folgen", "pan", true)
+        Flag("Neigen", "Hoch und runter folgen", "tilt", true)
+    }
+    Card("BILD") {
+        Level("Zielhöhe", "aimY", 0.45f, 0.2f..0.8f) { "${(it * 100).toInt()} %" }
+        Level("Ruhezone", "deadzone", 0.03f, 0f..0.15f) { "${(it * 100).toInt()} %" }
+        Hint("Zielhöhe: wo im Bild das Ziel stehen soll, von oben gemessen. Ruhezone: so weit darf es wandern, bevor er nachführt.")
+    }
+    Card("VERFOLGER") {
+        Level("Geduld", "patience", 2f, 0.5f..6f) { "%.1f s".format(it) }
+        Hint(
+            "So lange sucht er ein verlorenes Ziel, bevor er aufgibt. Der eigene Verfolger lernt das Aussehen des " +
+                "Ziels laufend nach; die Erkennung korrigiert ihn und findet es wieder.",
+        )
+    }
 }
 
 @Composable
-private fun Field(label: String, value: String, enabled: Boolean, type: KeyboardType, secret: Boolean = false, set: (String) -> Unit) {
-    OutlinedTextField(
-        value = value, onValueChange = set, singleLine = true, enabled = enabled, label = { Text(label) },
-        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp),
-        keyboardOptions = KeyboardOptions(keyboardType = type),
-        visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Brass, unfocusedBorderColor = Seam, cursorColor = Brass, focusedLabelColor = Brass,
-            focusedContainerColor = Ink, unfocusedContainerColor = Ink, disabledContainerColor = Ink,
-        ),
-    )
-}
-
-@Composable
-private fun MorePage() {
+private fun DetectSettings() {
     val sight by Hub.sight.collectAsState()
     var model by remember { mutableStateOf(Hub.model()) }
     var threshold by remember { mutableFloatStateOf(Hub.float("threshold", 0.35f)) }
@@ -608,19 +599,38 @@ private fun MorePage() {
         }
         Flag("Rahmen zeigen", "Alles Erkannte einrahmen", "boxes", true)
     }
-    Card("VERFOLGER") {
-        Level("Geduld", "patience", 2f, 0.5f..6f) { "%.1f s".format(it) }
+}
+
+@Composable
+private fun GimbalSettings(s: GimbalState) {
+    Card("GIMBAL") {
+        if (s.connected == null) Hint("Kein Gimbal verbunden. Verbinde ihn unter „Steuern“, dann lassen sich diese Einstellungen ändern.")
+        Setting("Folgetempo", Duml.Param.FollowSpeed, listOf("Langsam", "Mittel", "Schnell"), Duml.LEVELS.toList(), s)
+        Setting("Totzone", Duml.Param.Deadband, listOf("Klein", "Mittel", "Groß"), Duml.LEVELS.toList(), s)
+        Setting("Folgeverhalten", Duml.Param.Responsive, listOf("Sanft", "Direkt"), listOf(0, 1), s)
+    }
+}
+
+@Composable
+private fun CameraSettings() {
+    Card("ZOOM & FOKUS") {
+        Level("Zoomtempo", "zoom_speed", 1f, 1f..8f) { "Stufe ${it.roundToInt()}" }
+        Level("Fokusschritt", "focus_step", 1f, 1f..7f) { "±${it.roundToInt()}" }
         Hint(
-            "So lange sucht er ein verlorenes Ziel, bevor er aufgibt. Der eigene Verfolger lernt das Aussehen des " +
-                "Ziels laufend nach; die Erkennung korrigiert ihn und findet es wieder.",
+            "Zoomtempo: wie schnell die Kamera zoomt, solange du „Weit“ oder „Tele“ hältst (Stufe 1–8; manche Kameras " +
+                "können weniger). Fokusschritt: wie weit ein Schritt bei „Fokus nah/fern“ fährt (1–7; geht nur bei Fokus " +
+                "Manuell oder DMF).",
         )
+    }
+    Card("KAMERA-EINSTELLUNGEN") {
+        Hint("Alles, was die verbundene Sony-Kamera meldet – Blende, Zeit, ISO, Fokus, Weißabgleich und mehr – steht unter „Kamera“ › Sony.")
     }
 }
 
 // ---------------- Building blocks, one look everywhere ----------------
 
 @Composable
-private fun Card(title: String? = null, content: @Composable () -> Unit) {
+internal fun Card(title: String? = null, content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxWidth().background(Cloth, Corner).border(1.dp, Fold, Corner).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -631,10 +641,10 @@ private fun Card(title: String? = null, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Hint(text: String) = Text(text, color = Faded, fontSize = 12.sp, lineHeight = 16.sp)
+internal fun Hint(text: String) = Text(text, color = Faded, fontSize = 12.sp, lineHeight = 16.sp)
 
 @Composable
-private fun Pill(text: String, color: Color) {
+internal fun Pill(text: String, color: Color) {
     Text(
         text, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium,
         modifier = Modifier.border(1.dp, color.copy(alpha = 0.6f), CircleShape).padding(horizontal = 10.dp, vertical = 4.dp),
@@ -643,22 +653,24 @@ private fun Pill(text: String, color: Color) {
 
 /** A row of choices of which exactly one is on. */
 @Composable
-private fun <T> Segments(options: List<Pair<String, T>>, now: T?, enabled: Boolean = true, pick: (T) -> Unit) {
+internal fun <T> Segments(
+    options: List<Pair<String, T>>, now: T?, enabled: Boolean = true, fontSize: TextUnit = 13.sp, pick: (T) -> Unit,
+) {
     Row(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(10.dp)).border(1.dp, Fold, RoundedCornerShape(10.dp)).padding(3.dp)) {
         for ((name, v) in options) {
             val on = v == now
             Text(
-                name, color = if (on) Ink else if (enabled) Washi else Faded, fontSize = 13.sp, maxLines = 1,
+                name, color = if (on) Ink else if (enabled) Washi else Faded, fontSize = fontSize, maxLines = 1, softWrap = false,
                 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f).background(if (on) Brass else Color.Transparent, RoundedCornerShape(8.dp))
-                    .clickable(enabled = enabled && !on) { pick(v) }.padding(vertical = 8.dp),
+                    .clickable(enabled = enabled && !on) { pick(v) }.padding(vertical = 8.dp, horizontal = 2.dp),
             )
         }
     }
 }
 
 @Composable
-private fun Toggle(title: String, detail: String?, on: Boolean, enabled: Boolean = true, set: (Boolean) -> Unit) {
+internal fun Toggle(title: String, detail: String?, on: Boolean, enabled: Boolean = true, set: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, color = Washi, fontSize = 14.sp)
@@ -673,14 +685,14 @@ private fun Toggle(title: String, detail: String?, on: Boolean, enabled: Boolean
 
 /** A switch kept in the settings. */
 @Composable
-private fun Flag(title: String, detail: String?, key: String, default: Boolean) {
+internal fun Flag(title: String, detail: String?, key: String, default: Boolean) {
     var on by remember { mutableStateOf(Hub.flag(key, default)) }
     Toggle(title, detail, on) { on = it; Hub.put(key, it); changed.intValue++ }
 }
 
 /** A slider kept in the settings. */
 @Composable
-private fun Level(title: String, key: String, default: Float, range: ClosedFloatingPointRange<Float>, shown: (Float) -> String) {
+internal fun Level(title: String, key: String, default: Float, range: ClosedFloatingPointRange<Float>, shown: (Float) -> String) {
     var v by remember { mutableFloatStateOf(Hub.float(key, default)) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(title, color = Washi, fontSize = 13.sp, modifier = Modifier.width(92.dp))
@@ -688,12 +700,12 @@ private fun Level(title: String, key: String, default: Float, range: ClosedFloat
             value = v, onValueChange = { v = it; Hub.put(key, it) }, valueRange = range, modifier = Modifier.weight(1f),
             colors = SliderDefaults.colors(thumbColor = Brass, activeTrackColor = Brass, inactiveTrackColor = Fold),
         )
-        Text(shown(v), color = Faded, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(44.dp))
+        Text(shown(v), color = Faded, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(56.dp))
     }
 }
 
 @Composable
-private fun Primary(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun Primary(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Button(
         onClick = onClick, enabled = enabled, modifier = modifier.height(42.dp), shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Brass, contentColor = Ink, disabledContainerColor = Fold),
@@ -701,7 +713,7 @@ private fun Primary(text: String, enabled: Boolean = true, modifier: Modifier = 
 }
 
 @Composable
-private fun Secondary(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun Secondary(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick, enabled = enabled, modifier = modifier.height(42.dp), shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, Seam), colors = ButtonDefaults.outlinedButtonColors(contentColor = Washi),
@@ -716,7 +728,7 @@ private fun Setting(title: String, param: Duml.Param, names: List<String>, value
             Text(title, color = Washi, fontSize = 14.sp, modifier = Modifier.weight(1f))
             if (now == null) Text("unbekannt", color = Faded, fontSize = 11.sp)
         }
-        Segments(names.zip(values), now) { Hub.gimbal.set(param, it) }
+        Segments(names.zip(values), now, enabled = s.connected != null) { Hub.gimbal.set(param, it) }
     }
 }
 
@@ -759,7 +771,7 @@ private fun Stick(armed: Boolean) {
 }
 
 /** German names for the kinds the detector knows best; the rest keep the detector's word. */
-private fun kind(label: String) = when (label) {
+internal fun kind(label: String) = when (label) {
     "person" -> "Person"
     "dog" -> "Hund"
     "cat" -> "Katze"
@@ -787,7 +799,7 @@ private fun shownRect(view: Size, aspect: Float): Pair<Offset, Size> {
 }
 
 /** Android has no public page for the hotspot; try the usual one, else the network settings. */
-private fun openHotspotSettings(context: android.content.Context) {
+internal fun openHotspotSettings(context: android.content.Context) {
     val tether = android.content.Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings")
         .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
     try {
