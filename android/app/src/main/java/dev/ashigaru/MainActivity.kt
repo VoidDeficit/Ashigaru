@@ -734,16 +734,17 @@ private fun CameraSettings() {
             "zoom_speed", 1f, 1..8, "Stufe",
         )
         NumberSetting(
-            "Fokusschritt", "1–7 pro Befehl (mehr lässt das Kamera-Protokoll nicht zu).",
+            "Fokusschritt", "größter Schritt am Anschlag des Fokus-Sticks (1–7 pro Befehl).",
             "focus_step", 1f, 1..7, "±",
         )
         NumberSetting(
-            "Fokus-Tempo", "Befehle pro Sekunde beim Halten von „Fokus nah/fern“ (1–30). Höher = schnellerer Fokus.",
+            "Fokus-Tempo", "höchste Rate am Anschlag des Fokus-Sticks (1–30 Befehle/s).",
             "focus_rate", 7f, 1..30, "/s",
         )
         Hint(
-            "Fokus schneller: Fokusschritt auf 7 und Fokus-Tempo hochdrehen – so werden bis zu 30 Fokusbefehle pro " +
-                "Sekunde gesendet (7 Schritte × 30 = 210 Schritte/s). Geht nur bei Fokus Manuell oder DMF.",
+            "Der Fokus-Stick (Kamera › Schnellzugriff) fährt mittig langsam mit Einzelschritten und wird nach außen " +
+                "immer schneller – bis Fokusschritt × Fokus-Tempo (maximal 7 × 30 = 210 Schritte/s). Geht nur bei " +
+                "Fokus Manuell oder DMF.",
         )
     }
     Card("KAMERA-EINSTELLUNGEN") {

@@ -1,10 +1,12 @@
 package dev.ashigaru
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,7 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -254,7 +259,6 @@ private fun SonyPage(props: Map<Int, Prop>, on: Boolean) {
     val speed = Hub.float("zoom_speed", 1f).roundToInt().coerceIn(1, 8).coerceAtMost(fastest)
     val focusStep = Hub.float("focus_step", 1f).roundToInt().coerceIn(1, 7)
     val focusRate = Hub.float("focus_rate", 7f).roundToInt().coerceIn(1, 30)
-    val focusTickMs = (1000L / focusRate).coerceAtLeast(20L)
 
     Card("SCHNELLZUGRIFF") {
         Text("ZOOM", color = Faded, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
@@ -275,19 +279,11 @@ private fun SonyPage(props: Map<Int, Prop>, on: Boolean) {
         }
         Hint(if (zoomOk) "Halten zoomt, loslassen stoppt. $zoomText." else "Die Kamera meldet: Zoom über PC ist nicht möglich.")
         Text("FOKUS", color = Faded, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HoldButton(
-                "Fokus nah", enabled = manual, modifier = Modifier.weight(1f), tickMs = focusTickMs,
-                whileHeld = { Hub.sony.focus(-focusStep) },
-            )
-            HoldButton(
-                "Fokus fern", enabled = manual, modifier = Modifier.weight(1f), tickMs = focusTickMs,
-                whileHeld = { Hub.sony.focus(focusStep) },
-            )
-        }
+        FocusStick(enabled = manual, maxStep = focusStep, maxRate = focusRate, modifier = Modifier.fillMaxWidth())
         val pos = props[SonyProps.FOCUS_POSITION]?.let { SonyProps.show(it.code, it.value) }
         Hint(
-            if (manual) "Halten bewegt den Fokus mit ±$focusStep, $focusRate×/s" + (pos?.let { " · Position $it" } ?: "") + "."
+            if (manual) "Stick nach links (nah) oder rechts (fern) ziehen: mittig langsam, außen bis ±$focusStep bei $focusRate×/s." +
+                (pos?.let { " · Position $it" } ?: "")
             else "Geht nur bei Fokus Manuell oder DMF – unten unter „Fokus“ umstellen.",
         )
         val quick = SonyProps.KNOWN.filter { it.quick }
@@ -556,6 +552,87 @@ private fun StepButton(text: String, onClick: () -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) { Text(text, color = if (held) Brass else Washi, fontSize = 14.sp) }
+}
+
+/** Pause between two focus commands: slow near the middle of the stick, up to [maxRate] per second at the ends. */
+private fun focusWait(mag: Float, maxRate: Int): Long {
+    val fast = (1000f / maxRate.coerceIn(1, 30)).coerceAtLeast(20f)
+    val slow = maxOf(fast, 280f)
+    return (slow + (fast - slow) * mag.coerceIn(0f, 1f)).toLong().coerceAtLeast(20L)
+}
+
+/**
+ * Horizontal focus stick: left = near, right = far. A small drag near the middle sends single steps
+ * slowly, dragging towards an end sends bigger steps faster. Letting go or returning to the middle stops it.
+ */
+@Composable
+private fun FocusStick(enabled: Boolean, maxStep: Int, maxRate: Int, modifier: Modifier = Modifier) {
+    var knob by remember { mutableStateOf(0f) }
+    var held by remember { mutableStateOf(false) }
+    LaunchedEffect(held, enabled, maxStep, maxRate) {
+        if (!held || !enabled) return@LaunchedEffect
+        while (true) {
+            val k = knob
+            val mag = abs(k)
+            if (mag > 0.08f) {
+                val step = (mag * maxStep).roundToInt().coerceIn(1, maxStep)
+                Hub.sony.focus(if (k > 0) step else -step)
+                delay(focusWait(mag, maxRate))
+            } else {
+                delay(30)
+            }
+        }
+    }
+    val mag = abs(knob)
+    val active = held && enabled && mag > 0.08f
+    val shownStep = (mag * maxStep).roundToInt().coerceIn(1, maxStep)
+    val rate = 1000f / focusWait(mag.coerceAtLeast(0.08f), maxRate)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Nah", color = if (enabled) Washi else Faded, fontSize = 11.sp)
+            Text(
+                if (active) "${if (knob > 0) "Fern" else "Nah"} · ±$shownStep · ${"%.0f".format(rate)}/s" else "ziehen: nah ↔ fern",
+                color = if (active) Brass else Faded, fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
+            )
+            Text("Fern", color = if (enabled) Washi else Faded, fontSize = 11.sp)
+        }
+        Box(
+            Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(12.dp)).background(Ink)
+                .border(1.dp, if (enabled) Seam else Fold, RoundedCornerShape(12.dp))
+                .pointerInput(enabled, maxStep, maxRate) {
+                    if (!enabled) return@pointerInput
+                    fun at(x: Float): Float {
+                        val pad = 24.dp.toPx()
+                        val half = ((size.width - 2 * pad) / 2f).coerceAtLeast(1f)
+                        return ((x - size.width / 2f) / half).coerceIn(-1f, 1f)
+                    }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        held = true
+                        knob = at(down.position.x)
+                        drag(down.id) { change ->
+                            knob = at(change.position.x)
+                            change.consume()
+                        }
+                        held = false
+                        knob = 0f
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val y = size.height / 2f
+                val pad = 24.dp.toPx()
+                val x0 = pad
+                val x1 = size.width - pad
+                val cx = size.width / 2f
+                drawLine(Fold, Offset(x0, y), Offset(x1, y), 4f, StrokeCap.Round)
+                drawLine(Seam, Offset(cx, y - 8.dp.toPx()), Offset(cx, y + 8.dp.toPx()), 2f)
+                val kx = cx + knob * ((size.width - 2 * pad) / 2f)
+                drawCircle(if (!enabled) Seam else if (held) Brass else Washi, 11.dp.toPx(), Offset(kx, y))
+            }
+        }
+    }
 }
 
 /** Press and hold: calls [whileHeld] at once and then every [tickMs]; [onRelease] runs on release or when it disappears. */
