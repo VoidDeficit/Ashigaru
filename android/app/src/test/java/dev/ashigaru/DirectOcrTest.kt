@@ -56,4 +56,29 @@ class DirectOcrTest {
         val known = DirectInfo("DIRECT-AbCd1234", null)
         assertEquals(DirectInfo("DIRECT-AbCd1234", "Xy12Zz89"), known.fill(parseDirectInfo("Passwort: Xy12Zz89")))
     }
+
+    @Test
+    fun readsTheZvE10DirectScreen() {
+        // As on a ZV-E10: no colon after the labels, "Wi-Fi Direct-Infos" in the title, name and password below.
+        val text = """
+            Wi-Fi Direct-Infos
+            Verbindungsgerät bedienen und mit dem
+            Gerät verbinden.
+            SSID DIRECT-BnZ0:ZV-E10
+            Passwort aF2PLZ4W
+            Gerätename ZV-E10
+            Mit QR Code verbinden MENU
+        """.trimIndent()
+        val info = parseDirectInfo(text)
+        assertEquals("DIRECT-BnZ0:ZV-E10", info.ssid)
+        assertEquals("aF2PLZ4W", info.password)
+        assertTrue(info.complete)
+    }
+
+    @Test
+    fun notConfusedByTitleWithoutDigits() {
+        val info = parseDirectInfo("Wi-Fi Direct-Infos\nSSID DIRECT-AbCd:EfGh\nPasswort Xy12Zz89")
+        assertEquals("DIRECT-AbCd:EfGh", info.ssid)
+        assertEquals("Xy12Zz89", info.password)
+    }
 }

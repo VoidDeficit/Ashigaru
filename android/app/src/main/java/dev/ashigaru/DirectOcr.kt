@@ -32,7 +32,7 @@ fun parseDirectInfo(text: String): DirectInfo {
 
     // The camera's own network name always starts with DIRECT-; that is the surest thing on the screen.
     // "Wi-Fi Direct-Info" also starts like that, so words like Info are skipped and a name with digits wins.
-    val notNames = setOf("info", "information", "remote", "setting", "settings", "control")
+    val notNames = setOf("info", "infos", "information", "remote", "setting", "settings", "control")
     var fallback: String? = null
     for (m in DIRECT.findAll(text)) {
         val raw = m.value.replace(" ", "")
