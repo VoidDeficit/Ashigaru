@@ -279,9 +279,9 @@ class SonyFeed {
                     reply.value = null
                     var polled = 0L
                     while (mine == generation) {
-                        // Settings only change now and then; ask again about once a second.
+                        // Settings only change now and then; ask a few times a second so changes show up quickly.
                         val now = System.currentTimeMillis()
-                        if (now - polled >= 700) {
+                        if (now - polled >= 400) {
                             polled = now
                             val changed = c.settings()
                             if (changed.isNotEmpty()) props.value = props.value + changed.associateBy { it.code }

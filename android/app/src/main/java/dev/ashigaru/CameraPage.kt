@@ -371,12 +371,7 @@ private fun PropRow(p: Prop, quick: Boolean = false) {
         r != null -> {
             val steps = if (r.step > 0) (r.high - r.low) / r.step else 0L
             if (k.kind.ordered && steps in 1L..120L) RangeSliderRow(p, name, r)
-            else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(name, color = Washi, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                StepButton("−") { nudge(p, k.kind, -1) }
-                Text(now, color = Washi, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.width(88.dp), maxLines = 1)
-                StepButton("+") { nudge(p, k.kind, 1) }
-            }
+            else NudgeRow(p, name, k.kind)
         }
         p.choices.isNotEmpty() -> {
             if (k.kind.ordered && p.choices.size > 2 && !quick) ChoiceSliderRow(p, name)
@@ -389,12 +384,36 @@ private fun PropRow(p: Prop, quick: Boolean = false) {
     }
 }
 
-private fun nudge(p: Prop, kind: Kind, dir: Int) {
-    val r = p.range ?: return
+/**
+ * − value + for ranges without a slider. Holding a button repeats and gets faster. The steps are
+ * counted locally until the camera reports back, so several presses in a row really add up.
+ */
+@Composable
+private fun NudgeRow(p: Prop, name: String, kind: Kind) {
+    var pending by remember(p.code) { mutableStateOf<Long?>(null) }
+    // As soon as the camera reports a value, that value is the truth again.
+    LaunchedEffect(p.value) { pending = null }
+    val shown = pending ?: p.value
+    fun step(dir: Int) {
+        val target = nudge(p, kind, dir, shown) ?: return
+        pending = target
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(name, color = Washi, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        StepButton("−") { step(-1) }
+        Text(SonyProps.show(p.code, shown), color = Washi, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.width(88.dp), maxLines = 1)
+        StepButton("+") { step(1) }
+    }
+}
+
+private fun nudge(p: Prop, kind: Kind, dir: Int, base: Long): Long? {
+    val r = p.range ?: return null
     val step = r.step.coerceAtLeast(1)
     val add = if (kind is Kind.Kelvin) max(100L, step) else step
-    val target = (p.value + dir * add).coerceIn(r.low, r.high)
-    if (target != p.value && p.accepts(target)) Hub.sony.set(p.code, target)
+    val target = (base + dir * add).coerceIn(r.low, r.high)
+    if (target == base || !p.accepts(target)) return null
+    Hub.sony.set(p.code, target)
+    return target
 }
 
 @Composable
@@ -502,13 +521,39 @@ private fun ChoiceButton(p: Prop, name: String) {
     }
 }
 
+/** One tap steps once; holding steps again after 0.35 s, then faster and faster. */
 @Composable
 private fun StepButton(text: String, onClick: () -> Unit) {
+    val click by rememberUpdatedState(onClick)
+    var held by remember { mutableStateOf(false) }
+    LaunchedEffect(held) {
+        if (held) {
+            click()
+            var wait = 350L
+            var count = 0
+            while (true) {
+                delay(wait)
+                click()
+                count++
+                // After a moment of holding, speed up in two stages.
+                if (count == 4) wait = 140L
+                if (count == 12) wait = 55L
+            }
+        }
+    }
     Box(
-        Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Ink).border(1.dp, Seam, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick),
+        Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(if (held) Fold else Ink)
+            .border(1.dp, if (held) Brass else Seam, RoundedCornerShape(8.dp))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    held = true
+                    waitForUpOrCancellation()
+                    held = false
+                }
+            },
         contentAlignment = Alignment.Center,
-    ) { Text(text, color = Washi, fontSize = 14.sp) }
+    ) { Text(text, color = if (held) Brass else Washi, fontSize = 14.sp) }
 }
 
 /** Press and hold: calls [whileHeld] at once and then every [tickMs]; [onRelease] runs on release or when it disappears. */
