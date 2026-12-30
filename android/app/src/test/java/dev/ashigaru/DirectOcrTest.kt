@@ -133,4 +133,35 @@ class DirectOcrTest {
         assertEquals(DirectInfo(), parseDirectQr("https://example.com/hello"))
         assertEquals(DirectInfo(), parseDirectQr(""))
     }
+
+    @Test
+    fun sonyQrOfThePcRemotePageHasNoCredentials() {
+        // Exactly what the ZV-E10 QR code on the Wi-Fi Direct info page contains (decoded from the photo).
+        assertEquals(DirectInfo(), parseDirectQr("W01:S:;P:;C:;M:DCFE23E58689;"))
+        val filled = parseDirectQr("W01:S:DIRECT-BnZ0:ZV-E10;P:aF2PLZ4W;C:;M:DCFE23E58689;")
+        assertEquals("DIRECT-BnZ0:ZV-E10", filled.ssid)
+        assertEquals("aF2PLZ4W", filled.password)
+    }
+
+    @Test
+    fun doesNotTakeVerbindenForThePassword() {
+        // OCR of the QR page: its bottom line says "Per Passwort verbinden" and must not become the password.
+        val qrPage = """
+            Wi-Fi Direct-Infos
+            Verbindungsgerät bedienen
+            und den QR Code mit der
+            dafür vorgesehenen
+            Applikation scannen.
+            SSID DIRECT-BnZ0:ZV-E10
+            Per Passwort verbinden MENU
+        """.trimIndent()
+        val info = parseDirectInfo(qrPage)
+        assertEquals("DIRECT-BnZ0:ZV-E10", info.ssid)
+        assertNull(info.password)
+        assertFalse(info.complete)
+        // The SSID from the QR page plus the password page then complete each other.
+        val merged = info.fill(parseDirectInfo("SSID DIRECT-BnZ0:ZV-E10\nPasswort aF2PLZ4W"))
+        assertEquals("aF2PLZ4W", merged.password)
+        assertTrue(merged.complete)
+    }
 }

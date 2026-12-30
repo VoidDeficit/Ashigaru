@@ -47,7 +47,8 @@ internal fun DirectScanner(onFound: (DirectInfo) -> Unit, modifier: Modifier = M
                 val merged = found.value.fill(info)
                 if (merged != found.value) {
                     found.value = merged
-                    if (merged.complete) report(merged)
+                    // Also report partial reads (SSID first), so the screen can say what is still missing.
+                    report(merged)
                 }
             },
         )

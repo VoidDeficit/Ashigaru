@@ -16,8 +16,20 @@ private val PASS_INLINE = Regex(
 )
 private val EIGHT = Regex("""^[A-Za-z0-9]{8}$""")
 
+/** Words on the camera's screen that sit next to "Passwort" but are not the password. */
+private val NOT_PASSWORDS = setOf(
+    "verbinden", "anzeigen", "verbergen", "andern", "ändern", "kopieren", "eingeben", "loschen", "löschen",
+    "vergessen", "speichern", "abbrechen", "zuruck", "zurück", "passwort", "password", "kennwort",
+    "schluessel", "schlüssel", "qrcode", "weiter", "oeffnen", "öffnen",
+)
+
 private fun plausiblePassword(s: String): Boolean =
-    s.length in 8..63 && s.none { it.isWhitespace() } && s.all { it.isLetterOrDigit() || it in "!@#$%^&*_+-" }
+    s.length in 8..63 && s.none { it.isWhitespace() } && s.all { it.isLetterOrDigit() || it in "!@#$%^&*_+-" } &&
+        s.lowercase() !in NOT_PASSWORDS
+
+/** Stricter for text read off the screen: a real code has a digit or a capital, not a word like "verbinden". */
+private fun looksLikeOcrPassword(s: String): Boolean =
+    plausiblePassword(s) && (s.any { it.isDigit() } || s.any { it.isUpperCase() })
 
 private fun scrub(s: String): String = s.trim().trim('•', '·', '–', '—', '_').trim()
 
@@ -60,7 +72,7 @@ fun parseDirectInfo(text: String): DirectInfo {
     }
 
     // Password on the same line as its label, or on the line below it.
-    PASS_INLINE.find(text)?.groupValues?.get(1)?.let { if (plausiblePassword(it)) pass = it }
+    PASS_INLINE.find(text)?.groupValues?.get(1)?.let { if (looksLikeOcrPassword(it)) pass = it }
     if (pass == null) {
         for ((i, line) in lines.withIndex()) {
             val m = PASS_LABEL.find(line) ?: continue
@@ -69,9 +81,10 @@ fun parseDirectInfo(text: String): DirectInfo {
             val squeezed = rest.filterNot { it.isWhitespace() }.trimStart(':', '.', '=', '-').trim(',', ';')
             val next = lines.getOrNull(i + 1)?.let { s -> listOf(s, s.filterNot { it.isWhitespace() }) }
             val cand = when {
-                plausiblePassword(inline) -> inline
-                plausiblePassword(squeezed) -> squeezed
-                else -> next?.firstOrNull { plausiblePassword(it) && !it.contains("DIRECT", true) && !it.equals("passwort", true) }
+                looksLikeOcrPassword(inline) -> inline
+                // OCR sometimes puts a space into an 8-character code ("aF2P LZ4W"); never glue whole words together.
+                squeezed.length == 8 && looksLikeOcrPassword(squeezed) -> squeezed
+                else -> next?.firstOrNull { looksLikeOcrPassword(it) && !it.contains("DIRECT", true) }
             }
             if (cand != null) {
                 pass = cand
@@ -153,6 +166,21 @@ fun parseDirectQr(raw: String): DirectInfo {
         val f = wifiQrFields(text)
         f["S"]?.trim()?.takeIf { it.isNotEmpty() }?.let { ssid = it }
         f["P"]?.trim()?.takeIf { it.isNotEmpty() }?.let { pass = it }
+    }
+
+    // Sony's own QR format: W01:S:<ssid>;P:<password>;C:;M:<id>; — on the ZV-E10 the S and P fields are empty
+    // on the PC-remote page (the code is only a pairing token for Sony's app), so it yields no credentials.
+    if (text.startsWith("W01:", ignoreCase = true)) {
+        for (part in text.split(';')) {
+            val i = part.indexOf(':')
+            if (i <= 0) continue
+            val value = part.substring(i + 1).trim()
+            if (value.isEmpty()) continue
+            when (part.substring(0, i).trim().uppercase()) {
+                "S" -> if (ssid == null) ssid = value
+                "P" -> if (pass == null) pass = value
+            }
+        }
     }
 
     // Quoted JSON, query strings and key=value pairs: drop quotes and backslash escapes, then read the keys.

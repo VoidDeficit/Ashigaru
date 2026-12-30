@@ -96,6 +96,7 @@ private fun SourcePage() {
     var pass by remember { mutableStateOf(Hub.prefs.getString("sony_pass", "") ?: "") }
     var scanning by remember { mutableStateOf(false) }
     var scanned by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<String?>(null) }
 
     Card("BILDQUELLE") {
         Segments(Source.entries.map { it.title to it }, source, fontSize = 12.sp) {
@@ -103,6 +104,7 @@ private fun SourcePage() {
                 Hub.sony.stop()
                 scanning = false
                 scanned = false
+                progress = null
             }
             source = it
             Hub.prefs.edit().putString("source", it.name).apply()
@@ -151,20 +153,29 @@ private fun SourcePage() {
                             onFound = { info ->
                                 info.ssid?.let { ssid = it }
                                 info.password?.let { pass = it }
-                                scanning = false
-                                scanned = true
+                                if (info.complete) {
+                                    scanning = false
+                                    scanned = true
+                                    progress = null
+                                } else if (info.ssid != null) {
+                                    progress = "SSID erkannt. Wechsle an der Kamera auf „Per Passwort verbinden“ und zeig die Passwort-Seite."
+                                } else if (info.password != null) {
+                                    progress = "Passwort erkannt. Zeig noch die Seite mit der SSID."
+                                }
                             },
                         )
                         Text(
-                            "QR-Code der Kamera ins Bild nehmen", color = Washi, fontSize = 12.sp, textAlign = TextAlign.Center,
+                            "Kamera-Bildschirm mit SSID und Passwort ins Bild nehmen", color = Washi, fontSize = 12.sp, textAlign = TextAlign.Center,
                             modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)
                                 .background(Ink.copy(alpha = 0.75f), CircleShape).padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
-                    Secondary("Scannen abbrechen", modifier = Modifier.fillMaxWidth()) { scanning = false }
+                    progress?.let { Text(it, color = Brass, fontSize = 12.sp) }
+                    Secondary("Scannen abbrechen", modifier = Modifier.fillMaxWidth()) { scanning = false; progress = null }
                 } else {
-                    Secondary("QR-Code der Kamera scannen", enabled = !on, modifier = Modifier.fillMaxWidth()) {
+                    Secondary("SSID und Passwort scannen", enabled = !on, modifier = Modifier.fillMaxWidth()) {
                         scanned = false
+                        progress = null
                         scanning = true
                     }
                 }
@@ -177,9 +188,10 @@ private fun SourcePage() {
                     "Ohne Router, Handy und Kamera direkt:\n" +
                         "1. Kamera: Menü › Netzwerk › PC-Fernbedienung › ein.\n" +
                         "2. Dort „Verbindungsart“ auf „Wi-Fi Direct“ stellen.\n" +
-                        "3. „Wi-Fi Direct-Infos“ an der Kamera öffnen: unten „Mit QR Code verbinden“ wählen und den " +
-                        "QR-Code hier mit „Scannen“ abfotografieren – SSID und Passwort werden gelesen und eingetragen. " +
-                        "Auch die Passwort-Seite (SSID … / Passwort …) wird gelesen; von Hand geht es ebenso.\n" +
+                        "3. „Wi-Fi Direct-Infos“ an der Kamera öffnen und unten auf der Kamera „Per Passwort verbinden“ " +
+                        "wählen: Der Bildschirm zeigt dann „SSID DIRECT-…“ und „Passwort …“. Diese Seite mit „Scannen“ " +
+                        "abfotografieren – SSID und Passwort werden gelesen und eingetragen (die QR-Code-Seite der ZV-E10 " +
+                        "enthält selbst keine Zugangsdaten). Von Hand geht es ebenso.\n" +
                         "4. Verbinden. Android fragt einmal nach „WLAN-Geräte in der Nähe“ bzw. dem Kamera-WLAN: zulassen.\n" +
                         "5. Beim ersten Mal an der Kamera „Kopplung“ bestätigen.\n" +
                         "Das normale Internet des Handys läuft währenddessen über mobile Daten weiter.",
