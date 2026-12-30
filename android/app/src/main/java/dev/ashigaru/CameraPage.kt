@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -92,10 +94,16 @@ private fun SourcePage() {
     var host by remember { mutableStateOf(Hub.prefs.getString("sony_host", "") ?: "") }
     var ssid by remember { mutableStateOf(Hub.prefs.getString("sony_ssid", "") ?: "") }
     var pass by remember { mutableStateOf(Hub.prefs.getString("sony_pass", "") ?: "") }
+    var scanning by remember { mutableStateOf(false) }
+    var scanned by remember { mutableStateOf(false) }
 
     Card("BILDQUELLE") {
         Segments(Source.entries.map { it.title to it }, source, fontSize = 12.sp) {
-            if (it != source) Hub.sony.stop()
+            if (it != source) {
+                Hub.sony.stop()
+                scanning = false
+                scanned = false
+            }
             source = it
             Hub.prefs.edit().putString("source", it.name).apply()
         }
@@ -130,6 +138,35 @@ private fun SourcePage() {
             Source.Direct -> {
                 Field("WLAN-Name (SSID) der Kamera", ssid, !on, KeyboardType.Text) { ssid = it }
                 Field("Passwort", pass, !on, KeyboardType.Password, secret = true) { pass = it }
+                if (scanning) {
+                    // The phone camera reads the camera's Wi-Fi Direct info screen (SSID and password).
+                    Box(
+                        Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black)
+                            .border(1.dp, Seam, RoundedCornerShape(10.dp)),
+                    ) {
+                        DirectScanner(
+                            modifier = Modifier.fillMaxSize(),
+                            onFound = { info ->
+                                info.ssid?.let { ssid = it }
+                                info.password?.let { pass = it }
+                                scanning = false
+                                scanned = true
+                            },
+                        )
+                        Text(
+                            "Wi-Fi Direct-Info der Kamera ins Bild nehmen", color = Washi, fontSize = 12.sp, textAlign = TextAlign.Center,
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)
+                                .background(Ink.copy(alpha = 0.75f), CircleShape).padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                    Secondary("Scannen abbrechen", modifier = Modifier.fillMaxWidth()) { scanning = false }
+                } else {
+                    Secondary("Wi-Fi-Direct-Info mit Kamera scannen", enabled = !on, modifier = Modifier.fillMaxWidth()) {
+                        scanned = false
+                        scanning = true
+                    }
+                }
+                if (scanned) Text("Erkannt: SSID und Passwort prüfen und dann verbinden.", color = Brass, fontSize = 12.sp)
                 Connect(on, ssid.isNotBlank()) {
                     Hub.prefs.edit().putString("sony_ssid", ssid.trim()).putString("sony_pass", pass).apply()
                     Hub.sony.startDirect(ssid, pass)
@@ -138,7 +175,9 @@ private fun SourcePage() {
                     "Ohne Router, Handy und Kamera direkt:\n" +
                         "1. Kamera: Menü › Netzwerk › PC-Fernbedienung › ein.\n" +
                         "2. Dort „Verbindungsart“ auf „Wi-Fi Direct“ stellen.\n" +
-                        "3. „Wi-Fi Direct-Info“ öffnen: Name (DIRECT-…) und Passwort hier eintragen.\n" +
+                        "3. „Wi-Fi Direct-Info“ an der Kamera öffnen und hier „Scannen“ tippen, dann die Handy-Kamera " +
+                        "auf den Bildschirm halten: SSID (DIRECT-…) und Passwort werden gelesen und eingetragen. " +
+                        "Von Hand geht es auch.\n" +
                         "4. Verbinden. Android fragt einmal, ob es sich mit dem Kamera-WLAN verbinden darf: zulassen.\n" +
                         "5. Beim ersten Mal an der Kamera „Kopplung“ bestätigen.\n" +
                         "Das normale Internet des Handys läuft währenddessen über mobile Daten weiter.",

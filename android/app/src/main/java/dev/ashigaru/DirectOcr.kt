@@ -1,0 +1,91 @@
+package dev.ashigaru
+
+/** What the camera's Wi-Fi Direct info screen shows. Both fields may be null until read. */
+data class DirectInfo(val ssid: String? = null, val password: String? = null) {
+    val complete: Boolean get() = ssid != null && password != null
+
+    /** Keeps what is already known, adds what was read now. */
+    fun fill(other: DirectInfo) = DirectInfo(ssid ?: other.ssid, password ?: other.password)
+}
+
+private val DIRECT = Regex("""(?i)DIRECT[-–—:]\s?[A-Za-z0-9:_-]{2,}""")
+private val SSID_LABEL = Regex("""(?i)(?:name\s*\(\s*ssid\s*\)|\bssid\b|\bnetzwerkname\b)""")
+private val PASS_LABEL = Regex("""(?i)(?:\bpasswort\b|\bpassword\b|\bkennwort\b|\bschlüssel\b|\bschluessel\b)""")
+private val PASS_INLINE = Regex(
+    """(?i)(?:\bpasswort\b|\bpassword\b|\bkennwort\b|\bschlüssel\b|\bschluessel\b)\s*[:.\-=]?\s*([A-Za-z0-9!@#$%^&*_+\-]{8,63})""",
+)
+private val EIGHT = Regex("""^[A-Za-z0-9]{8}$""")
+
+private fun plausiblePassword(s: String): Boolean =
+    s.length in 8..63 && s.none { it.isWhitespace() } && s.all { it.isLetterOrDigit() || it in "!@#$%^&*_+-" }
+
+private fun scrub(s: String): String = s.trim().trim('•', '·', '–', '—', '_').trim()
+
+/**
+ * Reads SSID and password out of any text on the camera's Wi-Fi Direct info screen. The screen differs a
+ * little between models and languages: label and value may share a line or sit on two lines.
+ */
+fun parseDirectInfo(text: String): DirectInfo {
+    val lines = text.lines().map(::scrub).filter { it.isNotEmpty() }
+    var ssid: String? = null
+    var pass: String? = null
+
+    // The camera's own network name always starts with DIRECT-; that is the surest thing on the screen.
+    // "Wi-Fi Direct-Info" also starts like that, so words like Info are skipped and a name with digits wins.
+    val notNames = setOf("info", "information", "remote", "setting", "settings", "control")
+    var fallback: String? = null
+    for (m in DIRECT.findAll(text)) {
+        val raw = m.value.replace(" ", "")
+        val cut = raw.indexOfFirst { it == '-' || it == '–' || it == '—' || it == ':' }
+        val suffix = raw.substring(cut + 1).trimEnd(':', '.', ',', ';')
+        val name = "DIRECT-$suffix"
+        if (name.length <= 7 || suffix.lowercase() in notNames) continue
+        if (suffix.any { it.isDigit() }) {
+            ssid = name
+            break
+        }
+        if (fallback == null) fallback = name
+    }
+    if (ssid == null) ssid = fallback
+    if (ssid == null) {
+        for ((i, line) in lines.withIndex()) {
+            val m = SSID_LABEL.find(line) ?: continue
+            val after = line.substring(m.range.last + 1).trim().trimStart(':', '.', '=').trim()
+            val cand = (after.ifEmpty { lines.getOrNull(i + 1).orEmpty() }).substringBefore(' ').trim(',', ';')
+            if (cand.length in 3..63 && !PASS_LABEL.containsMatchIn(cand) && !cand.equals("ssid", true)) {
+                ssid = cand
+                break
+            }
+        }
+    }
+
+    // Password on the same line as its label, or on the line below it.
+    PASS_INLINE.find(text)?.groupValues?.get(1)?.let { if (plausiblePassword(it)) pass = it }
+    if (pass == null) {
+        for ((i, line) in lines.withIndex()) {
+            val m = PASS_LABEL.find(line) ?: continue
+            val rest = line.substring(m.range.last + 1)
+            val inline = rest.trimStart(':', '.', '=', '-', ' ').substringBefore(' ').trim(',', ';')
+            val squeezed = rest.filterNot { it.isWhitespace() }.trimStart(':', '.', '=', '-').trim(',', ';')
+            val next = lines.getOrNull(i + 1)?.let { s -> listOf(s, s.filterNot { it.isWhitespace() }) }
+            val cand = when {
+                plausiblePassword(inline) -> inline
+                plausiblePassword(squeezed) -> squeezed
+                else -> next?.firstOrNull { plausiblePassword(it) && !it.contains("DIRECT", true) && !it.equals("passwort", true) }
+            }
+            if (cand != null) {
+                pass = cand
+                break
+            }
+        }
+    }
+    // Last resort: the 8-character code standing alone, as Sony prints it (mixed letters and digits).
+    if (pass == null) {
+        pass = lines.firstOrNull { line ->
+            val t = line.trim(',', '.', ';')
+            EIGHT.matches(t) && t.any { it.isLowerCase() } && t.any { it.isUpperCase() } && t.any { it.isDigit() } &&
+                !t.contains("DIRECT", true)
+        }
+    }
+    return DirectInfo(ssid, pass)
+}
