@@ -214,6 +214,14 @@ private fun SidePanel(
     s: GimbalState, tab: Tab, onTab: (Tab) -> Unit, settingsPart: SettingsPart, onSettingsPart: (SettingsPart) -> Unit,
     onOpenSettings: (SettingsPart) -> Unit, modifier: Modifier, wide: Boolean,
 ) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val version: String? = remember {
+        try {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+        } catch (_: Exception) {
+            null
+        }
+    }
     val scroll = rememberScrollState()
     // Each tab starts at its top; otherwise a scrolled page leaves the next one cut off.
     LaunchedEffect(tab, settingsPart) { scroll.scrollTo(0) }
@@ -234,7 +242,7 @@ private fun SidePanel(
                 Tab.Settings -> SettingsPage(s, settingsPart, onSettingsPart)
             }
             Text(
-                "Inoffiziell, nicht mit DJI oder Sony verbunden.", color = Faded, fontSize = 10.sp,
+                "Inoffiziell, nicht mit DJI oder Sony verbunden." + (version?.let { " · v$it" } ?: ""), color = Faded, fontSize = 10.sp,
                 modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             )
         }
