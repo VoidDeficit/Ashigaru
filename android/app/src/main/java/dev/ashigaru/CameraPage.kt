@@ -248,27 +248,65 @@ internal fun ShutterBar() {
     val props by Hub.sony.props.collectAsState()
     val reply by Hub.sony.reply.collectAsState()
     val ready = props.isNotEmpty()
-    val recording = props[SonyProps.MOVIE_STATE]?.value == 1L
+    val state = props[SonyProps.MOVIE_STATE]?.value
+    val recording = state == 1L
+    // The camera needs 1.4–2.3 s to report a start (up to ~4.5 s to report a stop); remember what was asked
+    // so a second tap during that time cannot send the opposite command.
+    var pending by remember { mutableStateOf<Boolean?>(null) }
+    var warn by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(recording) {
+        val p = pending
+        if (p != null && p == recording) {
+            pending = null
+            warn = null
+        }
+    }
+    LaunchedEffect(pending) {
+        val p = pending ?: return@LaunchedEffect
+        delay(7000)
+        if (pending == p) {
+            pending = null
+            warn = if (p) "Aufnahme hat nicht gestartet – Karte, Speicherplatz und Modus prüfen."
+            else "Aufnahme läuft weiter – die Kamera hat das Stoppen nicht bestätigt."
+        }
+    }
+    val hot = recording || pending == true
+    val label = when {
+        pending == true -> "● startet …"
+        pending == false -> "■ stoppt …"
+        recording -> "■ Stopp"
+        else -> "● Aufnahme"
+    }
+    // The camera tells photo from movie by how it counts the card: photos left or minutes left.
+    val mode = captureMode(props)
+    val showPhoto = mode == CaptureMode.Photo || (mode == CaptureMode.Unknown && !recording)
+    val showMovie = mode == CaptureMode.Movie || recording || pending != null || mode == CaptureMode.Unknown
     Column(
         Modifier.fillMaxWidth().background(Cloth, Corner).border(1.dp, Fold, Corner).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Primary("Foto", enabled = ready, modifier = Modifier.weight(1f)) { Hub.sony.photo() }
-            Button(
-                onClick = { Hub.sony.record() },
-                enabled = ready,
+            if (showPhoto) Primary("Foto", enabled = ready, modifier = Modifier.weight(1f)) { Hub.sony.photo() }
+            if (showMovie) Button(
+                onClick = {
+                    val start = !recording
+                    pending = start
+                    warn = null
+                    Hub.sony.record(start)
+                },
+                enabled = ready && pending == null,
                 modifier = Modifier.weight(1f).height(42.dp),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (recording) Vermilion else Fold,
-                    contentColor = if (recording) Color.White else Washi,
-                    disabledContainerColor = Fold,
-                    disabledContentColor = Faded,
+                    containerColor = if (hot) Vermilion else Fold,
+                    contentColor = if (hot) Color.White else Washi,
+                    disabledContainerColor = if (hot) Vermilion.copy(alpha = 0.6f) else Fold,
+                    disabledContentColor = if (hot) Color.White.copy(alpha = 0.8f) else Faded,
                 ),
-            ) { Text(if (recording) "■ Stopp" else "● Aufnahme", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1) }
+            ) { Text(label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1) }
         }
         reply?.let { Text(it, color = Blush, fontSize = 11.sp) }
+        warn?.let { Text(it, color = Blush, fontSize = 11.sp) }
     }
 }
 

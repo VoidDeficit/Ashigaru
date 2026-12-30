@@ -33,6 +33,26 @@ data class Prop(
     }
 }
 
+/** What kind of trigger the camera wants: photo in a photo mode, movie in a movie or S&Q mode. */
+enum class CaptureMode { Photo, Movie, Unknown }
+
+/**
+ * The camera counts the card in photos while in a photo mode (0xD249) and in movie seconds while in a
+ * movie or S&Q mode (0xD24A) – the other count reads zero. No card or full card leaves it unknown.
+ */
+fun captureMode(props: Map<Int, Prop>): CaptureMode {
+    val seconds = props[SonyProps.MOVIE_TIME]?.value
+    val photos = props[SonyProps.PHOTOS_LEFT]?.value
+    if (seconds != null && photos != null) {
+        if (seconds > 0 && photos == 0L) return CaptureMode.Movie
+        if (photos > 0 && seconds == 0L) return CaptureMode.Photo
+        return CaptureMode.Unknown
+    }
+    if (seconds != null && seconds > 0) return CaptureMode.Movie
+    if (photos != null && photos > 0) return CaptureMode.Photo
+    return CaptureMode.Unknown
+}
+
 sealed class Kind {
     class Names(val names: List<Pair<Long, String>>) : Kind()
     object Aperture : Kind()
@@ -87,12 +107,16 @@ object SonyProps {
     const val ZOOM_BAR = 0xD25D
     /** 0 at the far end, 0xFFFF at the near end. Some bodies do not update it. */
     const val FOCUS_POSITION = 0xE043
-    /** Button controls over 0x9207; u16 value: 2 = press, 1 = release. */
+    /** Button controls over 0x9207; u16 value: 2 = press, 1 = release (movie: 2 = start, 1 = stop). */
     const val SHUTTER_HALF = 0xD2C1
     const val SHUTTER_RELEASE = 0xD2C2
     const val MOVIE_REC = 0xD2C8
-    /** 0 = not recording, 1 = recording. */
+    /** 0 = not recording, 1 = recording, 2 = failed. */
     const val MOVIE_STATE = 0xD21D
+    /** Seconds of movie that still fit on the card: 0 in a photo mode. */
+    const val MOVIE_TIME = 0xD24A
+    /** Photos that still fit on the card: 0 in a movie mode. */
+    const val PHOTOS_LEFT = 0xD249
 
     /** Order the groups are shown in. */
     val GROUPS = listOf("Belichtung", "Farbe", "Fokus", "Zoom", "Film", "Foto", "Kamera", "Weitere (nur Anzeige)")
@@ -289,10 +313,10 @@ object SonyProps {
         k(0xD214, "Brennweite", "Zoom", Kind.Millimetre, change = false),
         k(FOCUS_POSITION, "Fokusposition", "Fokus", Kind.FocusPosition, change = false),
         k(0xD213, "Fokus gefunden", "Fokus", Kind.Number, change = false),
-        k(MOVIE_STATE, "Filmaufnahme", "Kamera", names(0 to "Aus", 1 to "Läuft"), change = false),
+        k(MOVIE_STATE, "Filmaufnahme", "Kamera", names(0 to "Aus", 1 to "Läuft", 2 to "Fehler"), change = false),
         k(0xD251, "Überhitzung", "Kamera", Kind.Number, change = false),
-        k(0xD249, "Fotos frei (Karte)", "Kamera", Kind.Number, change = false),
-        k(0xD24A, "Filmzeit frei (Karte)", "Kamera", Kind.Number, change = false),
+        k(PHOTOS_LEFT, "Fotos frei (Karte)", "Kamera", Kind.Number, change = false),
+        k(MOVIE_TIME, "Filmzeit frei (Karte)", "Kamera", Kind.Number, change = false),
         k(BATTERY, "Akku", "Kamera", Kind.Percent, change = false),
     )
 

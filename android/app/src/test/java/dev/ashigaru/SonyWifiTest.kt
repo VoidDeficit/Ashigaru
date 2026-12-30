@@ -153,7 +153,8 @@ class SonyWifiTest {
         val writes = Collections.synchronizedList(mutableListOf<Pair<Int, ByteArray>>())
         val port = fakeCamera(ops, calls, writes)
         SonyWifi.open("127.0.0.1", ByteArray(16) { 7 }, port, 5000).use { cam ->
-            cam.record()
+            cam.record(true)
+            cam.record(false)
             cam.shutter()
         }
         Thread.sleep(200)

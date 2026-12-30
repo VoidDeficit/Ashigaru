@@ -381,8 +381,8 @@ class SonyFeed {
     /** Takes one photo with the camera's shutter button. */
     fun photo() = order { it.shutter() }
 
-    /** Presses the camera's movie button once: starts recording while idle, stops it while recording. */
-    fun record() = order { it.record() }
+    /** Starts recording (true) or stops it (false). The camera reports the new state after a moment. */
+    fun record(start: Boolean) = order { it.record(start) }
 
     private fun order(block: (SonyWifi) -> Unit) {
         val c = cam

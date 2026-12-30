@@ -238,18 +238,13 @@ class SonyWifi private constructor(private val command: Socket, private val even
         }
     }
 
-    /** Presses the camera's movie button once: starts recording while idle, stops it while recording. */
+    /**
+     * Starts or stops movie recording. On the ZV-E10 the movie control takes 2 = start and 1 = stop;
+     * unlike a click button a 1 right after 2 stops the recording again.
+     */
     @Synchronized
-    fun record() {
-        control(SonyProps.MOVIE_REC, le16(2))
-        try {
-            Thread.sleep(100)
-        } finally {
-            try {
-                control(SonyProps.MOVIE_REC, le16(1))
-            } catch (_: Exception) {
-            }
-        }
+    fun record(start: Boolean) {
+        control(SonyProps.MOVIE_REC, le16(if (start) 2 else 1))
     }
 
     private fun control(code: Int, data: ByteArray) {

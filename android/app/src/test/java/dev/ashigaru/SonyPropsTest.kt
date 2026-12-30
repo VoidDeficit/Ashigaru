@@ -86,6 +86,23 @@ class SonyPropsTest {
     }
 
     @Test
+    fun tellsPhotoAndMovieModesByTheRemainingCount() {
+        fun prop(code: Int, value: Long) = Prop(code, 6, 0, 1, value)
+        // Movie mode: the card is counted in movie seconds, photos left reads 0.
+        val inMovie = mapOf(SonyProps.MOVIE_TIME to prop(SonyProps.MOVIE_TIME, 54051), SonyProps.PHOTOS_LEFT to prop(SonyProps.PHOTOS_LEFT, 0))
+        assertEquals(CaptureMode.Movie, captureMode(inMovie))
+        // Photo mode: photos left > 0, movie seconds 0.
+        val inPhoto = mapOf(SonyProps.MOVIE_TIME to prop(SonyProps.MOVIE_TIME, 0), SonyProps.PHOTOS_LEFT to prop(SonyProps.PHOTOS_LEFT, 1234))
+        assertEquals(CaptureMode.Photo, captureMode(inPhoto))
+        // No card, both zero, or nothing reported yet: unknown, the bar shows both triggers.
+        val empty = mapOf(SonyProps.MOVIE_TIME to prop(SonyProps.MOVIE_TIME, 0), SonyProps.PHOTOS_LEFT to prop(SonyProps.PHOTOS_LEFT, 0))
+        assertEquals(CaptureMode.Unknown, captureMode(empty))
+        assertEquals(CaptureMode.Unknown, captureMode(emptyMap()))
+        assertEquals(CaptureMode.Movie, captureMode(mapOf(SonyProps.MOVIE_TIME to prop(SonyProps.MOVIE_TIME, 60))))
+        assertEquals(CaptureMode.Photo, captureMode(mapOf(SonyProps.PHOTOS_LEFT to prop(SonyProps.PHOTOS_LEFT, 5))))
+    }
+
+    @Test
     fun encodesLittleEndianOfTheTypesWidth() {
         assertEquals(1, SonyProps.encode(2, 1)?.size)
         assertEquals(4, SonyProps.encode(6, 800)?.size)
