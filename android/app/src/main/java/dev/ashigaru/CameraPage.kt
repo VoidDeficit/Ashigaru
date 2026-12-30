@@ -406,7 +406,7 @@ private fun ChoiceButton(p: Prop, name: String) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(name, color = Washi, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Text(SonyProps.show(p.code, p.value) + if (p.choices.isNotEmpty()) "  ▾" else "", color = Brass, fontSize = 13.sp, maxLines = 1)
+        Text(SonyProps.show(p.code, p.value) + (if (p.choices.isNotEmpty()) "  ▾" else ""), color = Brass, fontSize = 13.sp, maxLines = 1)
     }
     if (open) {
         AlertDialog(
