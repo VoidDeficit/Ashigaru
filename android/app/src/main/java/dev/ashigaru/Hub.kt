@@ -18,18 +18,23 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.IBinder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.net.Inet4Address
 import java.net.Socket
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Everything that has to outlive the screen: the gimbal link, the picture pipeline and the Sony link.
@@ -64,7 +69,7 @@ object Hub {
         gimbal = Gimbal(app)
         vision = Vision(app) { now -> sight.value = now; steer(now) }
         loadSettings()
-        // Run the service exactly while something is connected.
+        // Run the service exactly while something is connected (or while a connection is being retried).
         scope.launch {
             combine(gimbal.state, sony.on) { g, s -> g.connected != null || g.connecting != null || s }
                 .distinctUntilChanged()
@@ -169,8 +174,10 @@ object Hub {
 }
 
 /**
- * The Sony's live view. One thread fetches pictures, another one looks at them: fetching never waits for
- * the looking, and the looking always takes the newest picture, so the delay stays as short as it can be.
+ * The Sony's live view. A supervisor keeps the chosen connection alive: when it fails or drops it
+ * reconnects by itself (1 s, 2 s, 4 s, then every 8 s) until the user presses Trennen. One thread
+ * fetches pictures, another one looks at them: fetching never waits for the looking, and the looking
+ * always takes the newest picture, so the delay stays as short as it can be.
  */
 class SonyFeed {
     val on = MutableStateFlow(false)
@@ -183,82 +190,143 @@ class SonyFeed {
     /** The last refusal or error from a setting change or control. */
     val reply = MutableStateFlow<String?>(null)
 
-    /** Each connection has its own number, so a closing one never touches the next. */
+    private sealed interface Mode {
+        data class Home(val host: String) : Mode
+        data class Direct(val ssid: String, val password: String) : Mode
+        data object Hotspot : Mode
+    }
+
+    /** A live camera connection and, for Wi-Fi Direct, the network request that belongs to it. */
+    private class Joined(val cam: SonyWifi, val direct: NetworkCallbackRef? = null)
+
+    private class NetworkCallbackRef(
+        val callback: ConnectivityManager.NetworkCallback,
+        /** Filled with the opened camera once the supervisor has it, so onLost can break the fetch loop. */
+        val cam: Array<SonyWifi?>,
+    )
+
+    /** Each connection attempt has its own number, so a closing one never touches the next. */
     @Volatile private var generation = 0
     @Volatile private var cam: SonyWifi? = null
     @Volatile private var zoomingAt = 0L
+    @Volatile private var directCallback: ConnectivityManager.NetworkCallback? = null
+    private var supervisor: Job? = null
     private val orders = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var direct: ConnectivityManager.NetworkCallback? = null
     private val latest = ArrayBlockingQueue<Bitmap>(1)
 
     /** Over the home network: the camera's address. */
-    fun startHome(host: String) = start { open(host.trim(), null) }
+    fun startHome(host: String) = launch(Mode.Home(host.trim()))
 
     /**
      * Over Wi-Fi Direct: the phone joins the camera's own network (Android asks once for permission),
      * then talks to the camera on it. The camera is the network's router, so its address comes from there.
      */
-    fun startDirect(ssid: String, password: String) {
-        stop()
-        val cm = Hub.app.getSystemService(ConnectivityManager::class.java)
-        val spec = WifiNetworkSpecifier.Builder().setSsid(ssid.trim()).apply {
-            if (password.isNotEmpty()) setWpa2Passphrase(password)
-        }.build()
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .setNetworkSpecifier(spec)
-            .build()
-        on.value = true
-        status.value = "Verbinde mit dem WLAN „${ssid.trim()}“ … Android fragt einmal nach."
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            private var started = false
-
-            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
-                if (started) return
-                started = true
-                val host = lp.dhcpServerAddress?.hostAddress
-                    ?: lp.routes.firstNotNullOfOrNull { r -> r.gateway?.takeIf { it is Inet4Address && !it.isAnyLocalAddress }?.hostAddress }
-                    ?: "192.168.122.1"
-                status.value = "Mit dem Kamera-WLAN verbunden. Verbinde mit der Kamera unter $host …"
-                start(keepDirect = true) { open(host, network) }
-            }
-
-            override fun onUnavailable() {
-                status.value = "Kamera-WLAN „${ssid.trim()}“ nicht gefunden oder abgelehnt. Passwort mit „Zeigen“ prüfen, " +
-                    "WLAN-Geräte in der Nähe erlauben und an der Kamera PC-Fernbedienung › Wi-Fi Direct einschalten."
-                on.value = false
-            }
-
-            override fun onLost(network: Network) {
-                status.value = "Kamera-WLAN getrennt."
-                stop()
-            }
-        }
-        direct = callback
-        try {
-            cm.requestNetwork(request, callback, 60_000)
-        } catch (e: SecurityException) {
-            status.value = "Keine Berechtigung für WLAN-Geräte in der Nähe. Bitte Ashigaru in den App-Einstellungen erlauben."
-            on.value = false
-            direct = null
-        }
-    }
+    fun startDirect(ssid: String, password: String) = launch(Mode.Direct(ssid.trim(), password))
 
     /**
      * Over the phone's own hotspot: the camera joins it like a router's Wi-Fi. Its address is not known,
      * so look for the camera port among the hotspot's addresses, the last one found first.
      */
-    fun startHotspot() = start {
-        status.value = "Suche die Kamera im Hotspot …"
-        val last = Hub.prefs.getString("sony_hot_ip", null)
-        val hosts = listOfNotNull(last) + SonyWifi.neighbours().filter { it != last }
-        val host = SonyWifi.firstOpen(hosts)
-            ?: throw java.io.IOException(
+    fun startHotspot() = launch(Mode.Hotspot)
+
+    private fun launch(mode: Mode) {
+        stop()
+        val mine = ++generation
+        on.value = true
+        supervisor = orders.launch { supervise(mode, mine) }
+        // Looking thread for this generation, reading the newest picture only.
+        Thread({
+            while (mine == generation) {
+                val b = latest.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                Hub.vision.submit(b)
+            }
+        }, "sony-look").apply { isDaemon = true }.start()
+    }
+
+    private fun connectingText(mode: Mode): String = when (mode) {
+        is Mode.Home -> "Verbinde mit ${mode.host} … Beim ersten Mal an der Kamera „Kopplung“ wählen und mit OK bestätigen."
+        is Mode.Direct -> "Verbinde mit dem WLAN „${mode.ssid}“ … Android fragt einmal nach."
+        Mode.Hotspot -> "Suche die Kamera im Hotspot …"
+    }
+
+    /** Connect, fetch, and on any failure or drop wait a little and try again until stopped. */
+    private suspend fun supervise(mode: Mode, mine: Int) {
+        var wait = 1000L
+        var joined: Joined? = null
+        try {
+            while (mine == generation) {
+                joined = null
+                try {
+                    status.value = connectingText(mode)
+                    joined = connect(mode, mine)
+                    if (mine != generation) break
+                    cam = joined.cam
+                    wait = 1000L
+                    status.value = null
+                    reply.value = null
+                    fetch(joined.cam, mine)
+                    if (mine != generation) break
+                    throw java.io.IOException("Verbindung zur Kamera verloren")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (mine != generation) break
+                    val msg = e.message ?: "Verbindung fehlgeschlagen"
+                    release(joined)
+                    joined = null
+                    props.value = emptyMap()
+                    frame.value = null
+                    reply.value = null
+                    status.value = "$msg Neuer Versuch in ${(wait / 1000).coerceAtLeast(1)} s …"
+                }
+                delay(wait)
+                wait = (wait * 2).coerceAtMost(8000L)
+            }
+        } finally {
+            release(joined)
+            if (mine == generation) {
+                cam = null
+                on.value = false
+                frame.value = null
+                props.value = emptyMap()
+                reply.value = null
+            }
+        }
+    }
+
+    private fun release(j: Joined?) {
+        if (j == null) return
+        if (cam === j.cam) cam = null
+        try {
+            j.cam.close()
+        } catch (_: Exception) {
+        }
+        val ref = j.direct ?: return
+        j.direct.cam[0] = null
+        if (directCallback === ref.callback) directCallback = null
+        try {
+            Hub.app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(ref.callback)
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun connect(mode: Mode, mine: Int): Joined = when (mode) {
+        is Mode.Home -> Joined(open(mode.host, null))
+        Mode.Hotspot -> {
+            val last = Hub.prefs.getString("sony_hot_ip", null)
+            val hosts = listOfNotNull(last) + SonyWifi.neighbours().filter { it != last }
+            val host = SonyWifi.firstOpen(hosts) ?: throw java.io.IOException(
                 "Keine Kamera im Hotspot gefunden. Ist der Hotspot an, die Kamera damit verbunden und die PC-Fernbedienung an?",
             )
-        Hub.prefs.edit().putString("sony_hot_ip", host).apply()
-        open(host, null)
+            Hub.prefs.edit().putString("sony_hot_ip", host).apply()
+            Joined(open(host, null))
+        }
+        is Mode.Direct -> {
+            val (host, network, ref) = awaitDirectNetwork(mode, mine)
+            val c = open(host, network)
+            ref.cam[0] = c
+            Joined(c, ref)
+        }
     }
 
     private fun open(host: String, network: Network?): SonyWifi {
@@ -266,57 +334,97 @@ class SonyFeed {
         return SonyWifi.open(host, Hub.phoneId(), bind = { s: Socket -> network?.bindSocket(s) })
     }
 
-    private fun start(keepDirect: Boolean = false, connect: () -> SonyWifi) {
-        if (!keepDirect) stop()
-        val mine = ++generation
-        on.value = true
-        Thread({
-            try {
-                connect().use { c ->
-                    if (mine != generation) return@use
-                    cam = c
-                    status.value = null
-                    reply.value = null
-                    var polled = 0L
-                    while (mine == generation) {
-                        // Settings only change now and then; ask a few times a second so changes show up quickly.
-                        val now = System.currentTimeMillis()
-                        if (now - polled >= 400) {
-                            polled = now
-                            val changed = c.settings()
-                            if (changed.isNotEmpty()) props.value = props.value + changed.associateBy { it.code }
-                        }
-                        val jpeg = c.picture()
-                        if (jpeg == null) {
-                            Thread.sleep(15)
-                            continue
-                        }
-                        val opts = BitmapFactory.Options().apply { inMutable = false }
-                        val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: continue
-                        frame.value = b
-                        latest.clear()
-                        latest.offer(b)
+    /** Asks Android to join the camera's Wi-Fi Direct network and waits until it is connected. */
+    private suspend fun awaitDirectNetwork(mode: Mode.Direct, mine: Int): Triple<String, Network, NetworkCallbackRef> {
+        val cm = Hub.app.getSystemService(ConnectivityManager::class.java)
+        val spec = WifiNetworkSpecifier.Builder().setSsid(mode.ssid).apply {
+            if (mode.password.isNotEmpty()) setWpa2Passphrase(mode.password)
+        }.build()
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(spec)
+            .build()
+        return suspendCancellableCoroutine { cont ->
+            val camHolder = arrayOfNulls<SonyWifi>(1)
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                private var done = false
+
+                override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
+                    if (done) return
+                    done = true
+                    val host = lp.dhcpServerAddress?.hostAddress
+                        ?: lp.routes.firstNotNullOfOrNull { r -> r.gateway?.takeIf { it is Inet4Address && !it.isAnyLocalAddress }?.hostAddress }
+                        ?: "192.168.122.1"
+                    if (cont.isActive) cont.resume(Triple(host, network, NetworkCallbackRef(this, camHolder)))
+                }
+
+                override fun onUnavailable() {
+                    if (done) return
+                    done = true
+                    if (cont.isActive) cont.resumeWithException(
+                        java.io.IOException(
+                            "Kamera-WLAN „${mode.ssid}“ nicht gefunden oder abgelehnt. Passwort mit „Zeigen“ prüfen, " +
+                                "WLAN-Geräte in der Nähe erlauben und an der Kamera PC-Fernbedienung › Wi-Fi Direct einschalten.",
+                        ),
+                    )
+                }
+
+                override fun onLost(network: Network) {
+                    if (!done) {
+                        done = true
+                        if (cont.isActive) cont.resumeWithException(java.io.IOException("Kamera-WLAN getrennt."))
+                        return
+                    }
+                    // Close the camera socket: the fetch loop fails and the supervisor joins the network again.
+                    val active = camHolder[0] ?: return
+                    try {
+                        active.close()
+                    } catch (_: Exception) {
                     }
                 }
+            }
+            directCallback = callback
+            if (mine != generation) {
+                directCallback = null
+                if (cont.isActive) cont.resumeWithException(java.io.IOException("Abgebrochen."))
+                return@suspendCancellableCoroutine
+            }
+            try {
+                cm.requestNetwork(request, callback, 60_000)
+            } catch (e: SecurityException) {
+                if (directCallback === callback) directCallback = null
+                if (cont.isActive) cont.resumeWithException(
+                    java.io.IOException("Keine Berechtigung für WLAN-Geräte in der Nähe. Bitte Ashigaru in den App-Einstellungen erlauben."),
+                )
             } catch (e: Exception) {
-                if (mine == generation) status.value = e.message ?: "Verbindung zur Kamera verloren"
-            } finally {
-                if (mine == generation) {
-                    cam = null
-                    on.value = false
-                    frame.value = null
-                    props.value = emptyMap()
-                    reply.value = null
-                    generation++
-                }
+                if (directCallback === callback) directCallback = null
+                if (cont.isActive) cont.resumeWithException(java.io.IOException(e.message ?: "WLAN-Anfrage fehlgeschlagen."))
             }
-        }, "sony-fetch").apply { isDaemon = true }.start()
-        Thread({
-            while (mine == generation) {
-                val b = latest.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                Hub.vision.submit(b)
+        }
+    }
+
+    private fun fetch(c: SonyWifi, mine: Int) {
+        var polled = 0L
+        while (mine == generation) {
+            // Settings only change now and then; ask a few times a second so changes show up quickly.
+            val now = System.currentTimeMillis()
+            if (now - polled >= 400) {
+                polled = now
+                val changed = c.settings()
+                if (changed.isNotEmpty()) props.value = props.value + changed.associateBy { it.code }
             }
-        }, "sony-look").apply { isDaemon = true }.start()
+            val jpeg = c.picture()
+            if (jpeg == null) {
+                Thread.sleep(15)
+                continue
+            }
+            val opts = BitmapFactory.Options().apply { inMutable = false }
+            val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: continue
+            frame.value = b
+            latest.clear()
+            latest.offer(b)
+        }
     }
 
     // ---- Camera settings and controls, always sent one after the other ----
@@ -375,22 +483,30 @@ class SonyFeed {
         }
     }
 
+    /** User stop: cancels any reconnect attempts and closes the camera connection. */
     fun stop() {
         generation++
+        supervisor?.cancel()
+        supervisor = null
+        val c = cam
+        cam = null
         try {
-            cam?.close()
+            c?.close()
         } catch (_: Exception) {
         }
-        direct?.let {
+        val cb = directCallback
+        directCallback = null
+        if (cb != null) {
             try {
-                Hub.app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it)
+                Hub.app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb)
             } catch (_: Exception) {
             }
         }
-        direct = null
         on.value = false
+        frame.value = null
         props.value = emptyMap()
         reply.value = null
+        status.value = null
     }
 }
 

@@ -41,7 +41,8 @@ data class GimbalState(
 
 /**
  * One gimbal over Bluetooth LE. Movement is only sent while armed, at most every 66 ms, and falls back to
- * neutral when nobody asked for it within 300 ms. Losing the link disarms.
+ * neutral when nobody asked for it within 300 ms. Losing the link disarms and reconnects by itself, with a
+ * growing pause (0.5 s up to 5 s), until the user presses Trennen.
  */
 @SuppressLint("MissingPermission") // asked for in MainActivity before any call
 class Gimbal(context: Context) {
@@ -56,6 +57,11 @@ class Gimbal(context: Context) {
     private val splitter = Duml.Splitter()
     private var seq = 0
     private var loop: Job? = null
+
+    /** The device we want to stay connected to; null after an explicit disconnect or a fresh scan. */
+    private var target: Found? = null
+    private var retry: Job? = null
+    private var attempts = 0
 
     // Wanted stick and when it was last asked for.
     @Volatile private var wish = floatArrayOf(0f, 0f, 0f)
@@ -88,34 +94,89 @@ class Gimbal(context: Context) {
 
     fun scan() {
         val scanner = manager.adapter?.bluetoothLeScanner ?: return say("Bluetooth ist aus")
-        _state.update { it.copy(scanning = true, found = emptyList(), message = null) }
+        retry?.cancel()
+        retry = null
+        target = null
+        closeGatt()
+        _state.update { GimbalState(scanning = true) }
         scanner.startScan(null, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanCallback)
         scope.launch {
             delay(6000)
-            scanner.stopScan(scanCallback)
+            try {
+                scanner.stopScan(scanCallback)
+            } catch (_: Exception) {
+            }
             _state.update { it.copy(scanning = false) }
         }
     }
 
     fun connect(f: Found) {
-        manager.adapter?.bluetoothLeScanner?.stopScan(scanCallback)
-        disconnect()
-        _state.update { it.copy(scanning = false, connecting = f.name, message = null) }
-        gatt = f.device.connectGatt(app, false, callback, BluetoothDevice.TRANSPORT_LE)
+        manager.adapter?.bluetoothLeScanner?.let {
+            try {
+                it.stopScan(scanCallback)
+            } catch (_: Exception) {
+            }
+        }
+        retry?.cancel()
+        retry = null
+        target = f
+        attempts = 0
+        closeGatt()
+        dial(f)
     }
 
+    /** User disconnect: stops any reconnect attempts. */
     fun disconnect() {
+        retry?.cancel()
+        retry = null
+        target = null
+        closeGatt()
+        _state.update { GimbalState(found = it.found) }
+    }
+
+    /** Sends the neutral frames and drops the current GATT link without touching [target]. */
+    private fun closeGatt(neutral: Boolean = true) {
         loop?.cancel()
+        loop = null
         val g = gatt
-        if (g != null && write != null) {
-            // Neutral before letting go.
+        if (g != null && write != null && neutral) {
             repeat(3) { send(Duml.Command.Stick(0f, 0f, 0f)) }
         }
-        g?.disconnect()
-        g?.close()
         gatt = null
         write = null
-        _state.update { GimbalState(found = it.found) }
+        if (g != null) {
+            try {
+                g.disconnect()
+            } catch (_: Exception) {
+            }
+            try {
+                g.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun dial(f: Found) {
+        closeGatt(neutral = false)
+        _state.update { GimbalState(found = it.found, connecting = f.name) }
+        val g = try {
+            f.device.connectGatt(app, false, callback, BluetoothDevice.TRANSPORT_LE)
+        } catch (_: Exception) {
+            null
+        }
+        if (g == null) scheduleRetry(f) else gatt = g
+    }
+
+    /** Wait a little (0.5 s, 1 s, 2 s, 4 s, then 5 s) and try the same device again. */
+    private fun scheduleRetry(f: Found) {
+        if (target !== f) return
+        retry?.cancel()
+        val wait = (500L shl attempts.coerceAtMost(4)).coerceAtMost(5000L)
+        attempts++
+        retry = scope.launch {
+            delay(wait)
+            if (target === f && gatt == null) dial(f)
+        }
     }
 
     fun arm(on: Boolean) {
@@ -156,8 +217,11 @@ class Gimbal(context: Context) {
         val g = gatt ?: return false
         val c = write ?: return false
         seq = (seq + 1) and 0xFFFF
-        val status = g.writeCharacteristic(c, cmd.encode(seq), BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
-        return status == BluetoothStatusCodes.SUCCESS
+        return try {
+            g.writeCharacteristic(c, cmd.encode(seq), BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) == BluetoothStatusCodes.SUCCESS
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun startLoop() {
@@ -187,22 +251,49 @@ class Gimbal(context: Context) {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 // Stick frames need 22 bytes, the default MTU only carries 20.
-                g.requestMtu(247)
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                loop?.cancel()
+                try {
+                    g.requestMtu(247)
+                } catch (_: Exception) {
+                    g.disconnect()
+                }
+                return
+            }
+            if (newState != BluetoothProfile.STATE_DISCONNECTED) return
+            loop?.cancel()
+            loop = null
+            if (gatt !== g) {
+                try {
+                    g.close()
+                } catch (_: Exception) {
+                }
+                return
+            }
+            gatt = null
+            write = null
+            try {
                 g.close()
-                if (gatt === g) {
-                    gatt = null
-                    write = null
-                    val was = _state.value.connected ?: _state.value.connecting
-                    _state.update {
-                        GimbalState(found = it.found, message = if (was != null) "Verbindung zu $was verloren" else null)
-                    }
+            } catch (_: Exception) {
+            }
+            val t = target
+            if (t != null) {
+                val wasConnected = _state.value.connected != null
+                _state.update {
+                    GimbalState(
+                        found = it.found, connecting = t.name,
+                        message = if (wasConnected) "Verbindung zu ${t.name} verloren – verbinde neu …" else it.message,
+                    )
+                }
+                scheduleRetry(t)
+            } else {
+                val was = _state.value.connected ?: _state.value.connecting
+                _state.update {
+                    GimbalState(found = it.found, message = if (was != null) "Verbindung zu $was verloren" else null)
                 }
             }
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            if (gatt !== g) return
             if (mtu < 32) {
                 say("Gimbal erlaubt nur $mtu Byte pro Paket")
                 g.disconnect()
@@ -212,6 +303,7 @@ class Gimbal(context: Context) {
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (gatt !== g) return
             val chars = g.services.flatMap { it.characteristics }
             val n = chars.firstOrNull { it.uuid == NOTIFY }
             val w = chars.firstOrNull { it.uuid == WRITE }
@@ -223,8 +315,13 @@ class Gimbal(context: Context) {
             g.setCharacteristicNotification(n, true)
             n.getDescriptor(CCCD)?.let { g.writeDescriptor(it, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) }
             write = w
-            val name = _state.value.connecting ?: "Gimbal"
-            _state.update { it.copy(connecting = null, connected = name, armed = false) }
+            val name = _state.value.connecting ?: target?.name ?: "Gimbal"
+            attempts = 0
+            retry?.cancel()
+            retry = null
+            _state.update {
+                GimbalState(found = it.found, connected = name)
+            }
             startLoop()
         }
 

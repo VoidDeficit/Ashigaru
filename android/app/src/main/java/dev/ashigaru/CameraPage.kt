@@ -253,6 +253,8 @@ private fun SonyPage(props: Map<Int, Prop>, on: Boolean) {
     val fastest = props[SonyProps.ZOOM_SPEED]?.range?.high?.coerceIn(1, 8)?.toInt() ?: 1
     val speed = Hub.float("zoom_speed", 1f).roundToInt().coerceIn(1, 8).coerceAtMost(fastest)
     val focusStep = Hub.float("focus_step", 1f).roundToInt().coerceIn(1, 7)
+    val focusRate = Hub.float("focus_rate", 7f).roundToInt().coerceIn(1, 30)
+    val focusTickMs = (1000L / focusRate).coerceAtLeast(20L)
 
     Card("SCHNELLZUGRIFF") {
         Text("ZOOM", color = Faded, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
@@ -275,17 +277,17 @@ private fun SonyPage(props: Map<Int, Prop>, on: Boolean) {
         Text("FOKUS", color = Faded, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HoldButton(
-                "Fokus nah", enabled = manual, modifier = Modifier.weight(1f), tickMs = 140,
+                "Fokus nah", enabled = manual, modifier = Modifier.weight(1f), tickMs = focusTickMs,
                 whileHeld = { Hub.sony.focus(-focusStep) },
             )
             HoldButton(
-                "Fokus fern", enabled = manual, modifier = Modifier.weight(1f), tickMs = 140,
+                "Fokus fern", enabled = manual, modifier = Modifier.weight(1f), tickMs = focusTickMs,
                 whileHeld = { Hub.sony.focus(focusStep) },
             )
         }
         val pos = props[SonyProps.FOCUS_POSITION]?.let { SonyProps.show(it.code, it.value) }
         Hint(
-            if (manual) "Halten bewegt den Fokus in Schritten von ±$focusStep" + (pos?.let { " · Position $it" } ?: "") + "."
+            if (manual) "Halten bewegt den Fokus mit ±$focusStep, $focusRate×/s" + (pos?.let { " · Position $it" } ?: "") + "."
             else "Geht nur bei Fokus Manuell oder DMF – unten unter „Fokus“ umstellen.",
         )
         val quick = SonyProps.KNOWN.filter { it.quick }
