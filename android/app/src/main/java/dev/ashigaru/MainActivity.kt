@@ -131,6 +131,8 @@ class MainActivity : ComponentActivity() {
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         Hub.init(this)
+        Updater.init(this)
+        Updater.check(auto = true)
         granted = needed.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
         // The notification is optional: without it the connection still holds, it is just not shown.
         if (!granted) ask.launch(needed + Manifest.permission.POST_NOTIFICATIONS)
@@ -173,7 +175,7 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(val title: String) { Follow("Folgen"), Steer("Steuern"), Camera("Kamera"), Settings("Einstellungen") }
 
 private enum class SettingsPart(val title: String) {
-    Follow("Verfolgung"), Detect("Erkennung"), Gimbal("Gimbal"), Camera("Kamera")
+    Follow("Verfolgung"), Detect("Erkennung"), Gimbal("Gimbal"), Camera("Kamera"), Update("Update")
 }
 
 @Composable
@@ -226,6 +228,7 @@ private fun SidePanel(
     // Each tab starts at its top; otherwise a scrolled page leaves the next one cut off.
     LaunchedEffect(tab, settingsPart) { scroll.scrollTo(0) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        UpdateBanner()
         Header(s, compact = !wide)
         Segments(
             Tab.entries.map { it.title to it }, tab,
@@ -264,6 +267,30 @@ private fun SidePanel(
                 colors = ButtonDefaults.buttonColors(containerColor = Vermilion, contentColor = Color.White),
             ) { Text("Stopp", fontWeight = FontWeight.SemiBold) }
         }
+    }
+}
+
+/** Only there while an update is loading or ready; the details live under Einstellungen › Update. */
+@Composable
+private fun UpdateBanner() {
+    val st by Updater.state.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    when (val s = st) {
+        is UpdateState.Ready -> Row(
+            Modifier.fillMaxWidth().background(Fold, RoundedCornerShape(10.dp)).border(1.dp, Brass, RoundedCornerShape(10.dp))
+                .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Update v${s.release.versionName} bereit", color = Washi, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(
+                "Installieren", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.background(Brass, RoundedCornerShape(8.dp)).clickable { Updater.install(ctx) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+        is UpdateState.Downloading -> Text("Update v${s.release.versionName} wird geladen …", color = Faded, fontSize = 11.sp)
+        is UpdateState.Installing -> Text("Update wird installiert …", color = Faded, fontSize = 11.sp)
+        else -> {}
     }
 }
 
@@ -549,13 +576,62 @@ private fun GimbalSearch(s: GimbalState) {
 @Composable
 private fun SettingsPage(s: GimbalState, part: SettingsPart, onPart: (SettingsPart) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Segments(SettingsPart.entries.map { it.title to it }, part, fontSize = 12.sp) { onPart(it) }
+        Segments(SettingsPart.entries.map { it.title to it }, part, fontSize = 11.sp) { onPart(it) }
         when (part) {
             SettingsPart.Follow -> FollowSettings()
             SettingsPart.Detect -> DetectSettings()
             SettingsPart.Gimbal -> GimbalSettings(s)
             SettingsPart.Camera -> CameraSettings()
+            SettingsPart.Update -> UpdateSettings()
         }
+    }
+}
+
+@Composable
+private fun UpdateSettings() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val st by Updater.state.collectAsState()
+    val version: String? = remember {
+        try {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+        } catch (_: Exception) {
+            null
+        }
+    }
+    Card("APP-UPDATE") {
+        Text("Installiert: v$version", color = Washi, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Hint(
+            "Ashigaru prüft beim Start das öffentliche GitHub-Release dieses Repos, lädt einen neueren Build " +
+                "im Hintergrund und meldet sich mit „Installieren“. Android fragt vor der Installation einmal nach.",
+        )
+        when (val s = st) {
+            UpdateState.Idle -> {}
+            UpdateState.Checking -> Text("Suche nach Update …", color = Faded, fontSize = 13.sp)
+            UpdateState.UpToDate -> Text("Alles aktuell.", color = Faded, fontSize = 13.sp)
+            is UpdateState.Downloading -> {
+                val pct = if (s.total > 0) " ${s.received * 100 / s.total} %" else ""
+                Text("Lade v${s.release.versionName} …$pct", color = Brass, fontSize = 13.sp)
+            }
+            is UpdateState.Ready -> {
+                Text("v${s.release.versionName} ist geladen und wartet.", color = Brass, fontSize = 13.sp)
+                Primary("Installieren", modifier = Modifier.fillMaxWidth()) { Updater.install(ctx) }
+            }
+            is UpdateState.Installing -> Text("Android fragt nach der Bestätigung …", color = Brass, fontSize = 13.sp)
+            is UpdateState.Failed -> Text(s.message, color = Blush, fontSize = 13.sp)
+        }
+        Secondary(
+            "Nach Update suchen", modifier = Modifier.fillMaxWidth(),
+            enabled = st !is UpdateState.Checking && st !is UpdateState.Downloading && st !is UpdateState.Installing,
+        ) { Updater.check() }
+        if (st is UpdateState.Failed) {
+            Hint("Falls Android „Unbekannte Apps installieren“ verlangt: in den App-Einstellungen erlauben und danach erneut „Installieren“ tippen.")
+        }
+    }
+    Card("SIGNATUR") {
+        Hint(
+            "Alle Builds sind mit demselben Schlüssel signiert. Deshalb wird ein Update direkt über die installierte " +
+                "App gelegt und die Einstellungen bleiben erhalten.",
+        )
     }
 }
 

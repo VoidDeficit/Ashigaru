@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -55,3 +55,24 @@ jobs:
           name: ashigaru-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # The rolling release the app checks for automatic updates. Its one APK asset is named
+      # ashigaru-<build number>.apk (the same number as versionCode), older APKs are removed.
+      - name: Publish latest APK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          NAME="ashigaru-${GITHUB_RUN_NUMBER}.apk"
+          cp "$APK" "$NAME"
+          if ! gh release view android-latest >/dev/null 2>&1; then
+            gh release create android-latest --target "$GITHUB_SHA" --title "Ashigaru Android (latest)" \
+              --notes "Automatisch gebauter Android-Build." --latest
+          fi
+          for old in $(gh release view android-latest --json assets --jq '.assets[].name' | grep -E '^ashigaru-[0-9]+\.apk$' || true); do
+            gh release delete-asset android-latest "$old" -y || true
+          done
+          gh release upload android-latest "$NAME" --clobber
+          gh release edit android-latest --latest --title "Ashigaru Android – Build ${GITHUB_RUN_NUMBER}" \
+            --notes "Automatisch gebauter Android-Build von ${GITHUB_SHA}. Version 0.1.${GITHUB_RUN_NUMBER}."
