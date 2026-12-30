@@ -236,6 +236,7 @@ private fun SidePanel(
     // Each tab starts at its top; otherwise a scrolled page leaves the next one cut off.
     LaunchedEffect(tab, settingsPart) { scroll.scrollTo(0) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ShutterBar()
         UpdateBanner()
         Header(s, compact = !wide)
         Segments(

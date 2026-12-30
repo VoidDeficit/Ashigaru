@@ -5,6 +5,11 @@ on:
     paths: ["android/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 
+# One Android build at a time per branch, so an older run can never overwrite a newer release.
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -56,6 +61,11 @@ jobs:
           APK=android/app/build/outputs/apk/debug/app-debug.apk
           NAME="ashigaru-${GITHUB_RUN_NUMBER}.apk"
           cp "$APK" "$NAME"
+          CURRENT=$(gh release view android-latest --json assets --jq '.assets[].name' 2>/dev/null | sed -nE 's/^ashigaru-([0-9]+)\.apk$/\1/p' | sort -n | tail -1 || true)
+          if [ -n "$CURRENT" ] && [ "$CURRENT" -gt "$GITHUB_RUN_NUMBER" ]; then
+            echo "Release already has newer build $CURRENT – skipping older build $GITHUB_RUN_NUMBER."
+            exit 0
+          fi
           if ! gh release view android-latest >/dev/null 2>&1; then
             gh release create android-latest --target "$GITHUB_SHA" --title "Ashigaru Android (latest)" \
               --notes "Automatisch gebauter Android-Build." --latest

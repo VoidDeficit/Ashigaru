@@ -237,6 +237,41 @@ private fun Field(label: String, value: String, enabled: Boolean, type: Keyboard
     )
 }
 
+/**
+ * Photo and video trigger that stays on top of every tab while a Sony camera is connected, so a shot
+ * never needs switching to the camera page first.
+ */
+@Composable
+internal fun ShutterBar() {
+    val on by Hub.sony.on.collectAsState()
+    if (!on) return
+    val props by Hub.sony.props.collectAsState()
+    val reply by Hub.sony.reply.collectAsState()
+    val ready = props.isNotEmpty()
+    val recording = props[SonyProps.MOVIE_STATE]?.value == 1L
+    Column(
+        Modifier.fillMaxWidth().background(Cloth, Corner).border(1.dp, Fold, Corner).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Primary("Foto", enabled = ready, modifier = Modifier.weight(1f)) { Hub.sony.photo() }
+            Button(
+                onClick = { Hub.sony.record() },
+                enabled = ready,
+                modifier = Modifier.weight(1f).height(42.dp),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (recording) Vermilion else Fold,
+                    contentColor = if (recording) Color.White else Washi,
+                    disabledContainerColor = Fold,
+                    disabledContentColor = Faded,
+                ),
+            ) { Text(if (recording) "■ Stopp" else "● Aufnahme", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1) }
+        }
+        reply?.let { Text(it, color = Blush, fontSize = 11.sp) }
+    }
+}
+
 // ---------------- Sony: zoom, focus, quick settings and every setting it reports ----------------
 
 @Composable
@@ -261,27 +296,6 @@ private fun SonyPage(props: Map<Int, Prop>, on: Boolean) {
     val speed = Hub.float("zoom_speed", 1f).roundToInt().coerceIn(1, 8).coerceAtMost(fastest)
     val focusStep = Hub.float("focus_step", 1f).roundToInt().coerceIn(1, 7)
     val focusRate = Hub.float("focus_rate", 7f).roundToInt().coerceIn(1, 30)
-
-    val recording = props[SonyProps.MOVIE_STATE]?.value == 1L
-    Card("AUSLÖSER") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Primary("Foto", modifier = Modifier.weight(1f)) { Hub.sony.photo() }
-            Button(
-                onClick = { Hub.sony.record() },
-                modifier = Modifier.weight(1f).height(42.dp),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (recording) Vermilion else Fold,
-                    contentColor = if (recording) Color.White else Washi,
-                ),
-            ) { Text(if (recording) "■ Stopp" else "● Aufnahme", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1) }
-        }
-        Hint(
-            if (recording) "Aufnahme läuft – „Stopp“ beendet sie."
-            else "„Foto“ löst die Kamera aus; „Aufnahme“ startet und stoppt die Videoaufnahme.",
-        )
-        reply?.let { Text(it, color = Blush, fontSize = 12.sp) }
-    }
 
     Card("SCHNELLZUGRIFF") {
         Text("ZOOM", color = Faded, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
