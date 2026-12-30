@@ -377,6 +377,7 @@ private fun Picture(modifier: Modifier) {
 private fun SteerPage(s: GimbalState, onGimbalSettings: () -> Unit) {
     if (s.connected == null) GimbalSearch(s)
     else {
+        var stickPct by remember { mutableStateOf(Hub.float("stick_speed", 50f).roundToInt().coerceIn(10, 100)) }
         Card("HAND") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Stick(s.armed)
@@ -388,6 +389,17 @@ private fun SteerPage(s: GimbalState, onGimbalSettings: () -> Unit) {
                     Secondary("Zentrieren", enabled = s.armed, modifier = Modifier.fillMaxWidth()) { Hub.gimbal.center() }
                     Secondary("Trennen", modifier = Modifier.fillMaxWidth()) { Hub.gimbal.disconnect() }
                 }
+            }
+            // Joystick speed right next to the stick, and also under Einstellungen > Gimbal.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Stick-Tempo", color = Faded, fontSize = 12.sp, modifier = Modifier.width(82.dp))
+                Slider(
+                    value = stickPct.toFloat(),
+                    onValueChange = { stickPct = it.roundToInt().coerceIn(10, 100); Hub.put("stick_speed", stickPct.toFloat()) },
+                    valueRange = 10f..100f, modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(thumbColor = Brass, activeTrackColor = Brass, inactiveTrackColor = Fold),
+                )
+                Text("$stickPct %", color = Faded, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(42.dp))
             }
         }
         Card("GIMBAL") {
@@ -493,6 +505,10 @@ private fun GimbalSettings(s: GimbalState) {
         Setting("Folgetempo", Duml.Param.FollowSpeed, listOf("Langsam", "Mittel", "Schnell"), Duml.LEVELS.toList(), s)
         Setting("Totzone", Duml.Param.Deadband, listOf("Klein", "Mittel", "Groß"), Duml.LEVELS.toList(), s)
         Setting("Folgeverhalten", Duml.Param.Responsive, listOf("Sanft", "Direkt"), listOf(0, 1), s)
+        NumberSetting(
+            "Stick-Tempo", "Höchstes Tempo des Hand-Joysticks auf „Steuern“ (10–100 %). Auch dort direkt einstellbar.",
+            "stick_speed", 50f, 10..100, "%",
+        )
     }
 }
 
@@ -666,8 +682,9 @@ private fun Stick(armed: Boolean) {
     // Keep asking while held, so the gimbal's 300 ms dead man never runs out.
     LaunchedEffect(held, armed) {
         while (held && armed) {
-            // At most half speed by hand.
-            Hub.gimbal.stick(knob.x * 0.5f, -knob.y * 0.5f)
+            // The stick's full deflection is scaled by the Stick-Tempo setting (10–100 %).
+            val speed = (Hub.float("stick_speed", 50f) / 100f).coerceIn(0.1f, 1f)
+            Hub.gimbal.stick(knob.x * speed, -knob.y * speed)
             delay(50)
         }
         Hub.gimbal.stop()
