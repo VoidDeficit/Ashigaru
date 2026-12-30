@@ -87,6 +87,12 @@ object SonyProps {
     const val ZOOM_BAR = 0xD25D
     /** 0 at the far end, 0xFFFF at the near end. Some bodies do not update it. */
     const val FOCUS_POSITION = 0xE043
+    /** Button controls over 0x9207; u16 value: 2 = press, 1 = release. */
+    const val SHUTTER_HALF = 0xD2C1
+    const val SHUTTER_RELEASE = 0xD2C2
+    const val MOVIE_REC = 0xD2C8
+    /** 0 = not recording, 1 = recording. */
+    const val MOVIE_STATE = 0xD21D
 
     /** Order the groups are shown in. */
     val GROUPS = listOf("Belichtung", "Farbe", "Fokus", "Zoom", "Film", "Foto", "Kamera", "Weitere (nur Anzeige)")
@@ -283,7 +289,7 @@ object SonyProps {
         k(0xD214, "Brennweite", "Zoom", Kind.Millimetre, change = false),
         k(FOCUS_POSITION, "Fokusposition", "Fokus", Kind.FocusPosition, change = false),
         k(0xD213, "Fokus gefunden", "Fokus", Kind.Number, change = false),
-        k(0xD21D, "Filmaufnahme", "Kamera", names(0 to "Aus", 1 to "Läuft"), change = false),
+        k(MOVIE_STATE, "Filmaufnahme", "Kamera", names(0 to "Aus", 1 to "Läuft"), change = false),
         k(0xD251, "Überhitzung", "Kamera", Kind.Number, change = false),
         k(0xD249, "Fotos frei (Karte)", "Kamera", Kind.Number, change = false),
         k(0xD24A, "Filmzeit frei (Karte)", "Kamera", Kind.Number, change = false),

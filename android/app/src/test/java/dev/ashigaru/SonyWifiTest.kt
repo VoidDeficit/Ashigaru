@@ -147,6 +147,32 @@ class SonyWifiTest {
     }
 
     @Test
+    fun pressesMovieButtonAndShutter() {
+        val ops = Collections.synchronizedList(mutableListOf<Int>())
+        val calls = Collections.synchronizedList(mutableListOf<Pair<Int, List<Int>>>())
+        val writes = Collections.synchronizedList(mutableListOf<Pair<Int, ByteArray>>())
+        val port = fakeCamera(ops, calls, writes)
+        SonyWifi.open("127.0.0.1", ByteArray(16) { 7 }, port, 5000).use { cam ->
+            cam.record()
+            cam.shutter()
+        }
+        Thread.sleep(200)
+        assertEquals(6, writes.size)
+        assertTrue(writes.all { it.first == 0x9207 })
+        val codes = calls.filter { it.first == 0x9207 }.map { it.second[0] }
+        assertEquals(
+            listOf(
+                SonyProps.MOVIE_REC, SonyProps.MOVIE_REC,
+                SonyProps.SHUTTER_HALF, SonyProps.SHUTTER_RELEASE, SonyProps.SHUTTER_RELEASE, SonyProps.SHUTTER_HALF,
+            ),
+            codes,
+        )
+        val press = byteArrayOf(2, 0).toList()
+        val release = byteArrayOf(1, 0).toList()
+        assertEquals(listOf(press, release, press, press, release, release), writes.map { it.second.toList() })
+    }
+
+    @Test
     fun findsTheCameraPortAndKeepsTheOrder() {
         val server = ServerSocket(0)
         val closed = ServerSocket(0).run { localPort.also { close() } }

@@ -43,9 +43,6 @@ android {
     buildFeatures {
         compose = true
     }
-    androidResources {
-        noCompress += "tflite"
-    }
 }
 
 dependencies {
@@ -62,7 +59,6 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
 
-    implementation("com.google.mediapipe:tasks-vision:0.10.21")
     // On-device text and QR recognition for the camera's Wi-Fi Direct info screen; models are bundled in the app.
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")

@@ -24,16 +24,6 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
-      # EfficientDet-Lite0 for MediaPipe (Apache-2.0), fetched at build time, not kept in git.
-      - name: Detection model
-        run: |
-          mkdir -p android/app/src/main/assets
-          curl -fsSL -o android/app/src/main/assets/efficientdet_lite0.tflite \
-            https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite
-          curl -fsSL -o android/app/src/main/assets/efficientdet_lite2.tflite \
-            https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite
-          ls -l android/app/src/main/assets
-
       # A fixed signing key from the repository secrets, so each build installs over the last.
       - name: Signing key
         env:

@@ -31,8 +31,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.net.Inet4Address
 import java.net.Socket
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -46,19 +44,9 @@ object Hub {
         private set
     lateinit var gimbal: Gimbal
         private set
-    lateinit var vision: Vision
-        private set
     lateinit var prefs: SharedPreferences
         private set
-    val pilot = Pilot()
     val sony = SonyFeed()
-
-    val sight = MutableStateFlow(Sight())
-    val following = MutableStateFlow(false)
-    val note = MutableStateFlow<String?>(null)
-
-    /** Set by the activity: moving the gimbal only while someone is looking at the app. */
-    @Volatile var visible = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -67,8 +55,6 @@ object Hub {
         app = context.applicationContext
         prefs = app.getSharedPreferences("ashigaru", Context.MODE_PRIVATE)
         gimbal = Gimbal(app)
-        vision = Vision(app) { now -> sight.value = now; steer(now) }
-        loadSettings()
         // Run the service exactly while something is connected (or while a connection is being retried).
         scope.launch {
             combine(gimbal.state, sony.on) { g, s -> g.connected != null || g.connecting != null || s }
@@ -80,43 +66,8 @@ object Hub {
         }
     }
 
-    private fun steer(now: Sight) {
-        if (!following.value) return
-        val t = now.target
-        when {
-            t != null && now.sure -> {
-                val st = pilot.steer(t, now.at)
-                if (visible) gimbal.stick(st[0], st[1])
-            }
-            now.note != null -> {
-                // Lost for good: stand still, say so.
-                gimbal.stop()
-                pilot.reset()
-                following.value = false
-                note.value = now.note
-            }
-            // Unsure: wait instead of steering at a guess.
-            else -> gimbal.stop()
-        }
-    }
-
-    fun follow(pick: Box) {
-        if (pick.w < 0.01f) vision.pickAt(pick.cx, pick.cy) else vision.pick(pick)
-        pilot.reset()
-        note.value = null
-        following.value = true
-    }
-
-    fun letGo() {
-        following.value = false
-        vision.end()
-        pilot.reset()
-        gimbal.stop()
-    }
-
     /** Everything off: used by the notification's button. */
     fun shutDown() {
-        letGo()
         sony.stop()
         gimbal.disconnect()
     }
@@ -128,40 +79,10 @@ object Hub {
 
     fun put(key: String, v: Float) {
         prefs.edit().putFloat(key, v).apply()
-        loadSettings()
     }
 
     fun put(key: String, v: Boolean) {
         prefs.edit().putBoolean(key, v).apply()
-        loadSettings()
-    }
-
-    fun model() = Model.entries.firstOrNull { it.name == prefs.getString("model", null) } ?: Model.Fast
-
-    fun setModel(m: Model) {
-        prefs.edit().putString("model", m.name).apply()
-        vision.configure(m, float("threshold", 0.35f))
-    }
-
-    fun setThreshold(v: Float) {
-        prefs.edit().putFloat("threshold", v).apply()
-        vision.configure(model(), v)
-    }
-
-    private var configured = false
-
-    private fun loadSettings() {
-        val d = FollowSettings()
-        pilot.settings = FollowSettings(
-            gain = float("gain", d.gain), max = float("max", d.max), deadzone = float("deadzone", d.deadzone),
-            lead = float("lead", d.lead), slew = float("slew", d.slew), aimX = d.aimX, aimY = float("aimY", d.aimY),
-            pan = flag("pan", true), tilt = flag("tilt", true),
-        )
-        vision.patienceMs = (float("patience", 2f) * 1000).toLong()
-        if (!configured) {
-            configured = true
-            if (model() != Model.Fast || float("threshold", 0.35f) != 0.35f) vision.configure(model(), float("threshold", 0.35f))
-        }
     }
 
     /** The phone's own id for the camera's pairing list; made once, then kept. */
@@ -212,7 +133,6 @@ class SonyFeed {
     @Volatile private var directCallback: ConnectivityManager.NetworkCallback? = null
     private var supervisor: Job? = null
     private val orders = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val latest = ArrayBlockingQueue<Bitmap>(1)
 
     /** Over the home network: the camera's address. */
     fun startHome(host: String) = launch(Mode.Home(host.trim()))
@@ -234,13 +154,6 @@ class SonyFeed {
         val mine = ++generation
         on.value = true
         supervisor = orders.launch { supervise(mode, mine) }
-        // Looking thread for this generation, reading the newest picture only.
-        Thread({
-            while (mine == generation) {
-                val b = latest.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                Hub.vision.submit(b)
-            }
-        }, "sony-look").apply { isDaemon = true }.start()
     }
 
     private fun connectingText(mode: Mode): String = when (mode) {
@@ -422,8 +335,6 @@ class SonyFeed {
             val opts = BitmapFactory.Options().apply { inMutable = false }
             val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: continue
             frame.value = b
-            latest.clear()
-            latest.offer(b)
         }
     }
 
@@ -466,6 +377,12 @@ class SonyFeed {
         if (step == 0 || kotlin.math.abs(step) > 7) return
         order { it.focus(step) }
     }
+
+    /** Takes one photo with the camera's shutter button. */
+    fun photo() = order { it.shutter() }
+
+    /** Presses the camera's movie button once: starts recording while idle, stops it while recording. */
+    fun record() = order { it.record() }
 
     private fun order(block: (SonyWifi) -> Unit) {
         val c = cam

@@ -167,11 +167,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        Hub.visible = true
-    }
-
     override fun onResume() {
         super.onResume()
         // Back from the "install unknown apps" settings: carry on with the already downloaded update.
@@ -181,22 +176,21 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         // Out of sight means no movement, but the connections stay: the service keeps them.
-        Hub.visible = false
         Hub.gimbal.stop()
     }
 }
 
-private enum class Tab(val title: String) { Follow("Folgen"), Steer("Steuern"), Camera("Kamera"), Settings("Einstellungen") }
+private enum class Tab(val title: String) { Steer("Steuern"), Camera("Kamera"), Settings("Einstellungen") }
 
 private enum class SettingsPart(val title: String) {
-    Follow("Verfolgung"), Detect("Erkennung"), Gimbal("Gimbal"), Camera("Kamera"), Update("Update")
+    Gimbal("Gimbal"), Camera("Kamera"), Update("Update")
 }
 
 @Composable
 private fun App() {
     val s by Hub.gimbal.state.collectAsState()
-    var tab by remember { mutableStateOf(if (s.connected == null) Tab.Steer else Tab.Follow) }
-    var settingsPart by remember { mutableStateOf(SettingsPart.Follow) }
+    var tab by remember { mutableStateOf(if (s.connected == null && !Hub.sony.on.value) Tab.Steer else Tab.Camera) }
+    var settingsPart by remember { mutableStateOf(SettingsPart.Gimbal) }
     val openSettings: (SettingsPart) -> Unit = { part ->
         settingsPart = part
         tab = Tab.Settings
@@ -205,7 +199,7 @@ private fun App() {
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
         if (maxWidth > maxHeight) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Picture(s, Modifier.fillMaxHeight().weight(1.55f))
+                Picture(Modifier.fillMaxHeight().weight(1.55f))
                 SidePanel(
                     s, tab, { tab = it }, settingsPart, { settingsPart = it }, openSettings,
                     Modifier.fillMaxHeight().weight(1f), wide = true,
@@ -215,7 +209,7 @@ private fun App() {
             // A 4:3 picture as wide as the screen, but never more than a bit under half the height.
             val pictureHeight = (maxWidth * 0.75f).coerceAtMost(maxHeight * 0.42f)
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Picture(s, Modifier.fillMaxWidth().height(pictureHeight))
+                Picture(Modifier.fillMaxWidth().height(pictureHeight))
                 SidePanel(
                     s, tab, { tab = it }, settingsPart, { settingsPart = it }, openSettings,
                     Modifier.fillMaxWidth().weight(1f), wide = false,
@@ -253,7 +247,6 @@ private fun SidePanel(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when (tab) {
-                Tab.Follow -> FollowPage { onOpenSettings(SettingsPart.Follow) }
                 Tab.Steer -> SteerPage(s) { onOpenSettings(SettingsPart.Gimbal) }
                 Tab.Camera -> CameraPage()
                 Tab.Settings -> SettingsPage(s, settingsPart, onSettingsPart)
@@ -276,7 +269,7 @@ private fun SidePanel(
                 )
             }
             Button(
-                onClick = { Hub.letGo(); Hub.gimbal.stop() }, modifier = Modifier.weight(1f).height(48.dp),
+                onClick = { Hub.gimbal.stop() }, modifier = Modifier.weight(1f).height(48.dp),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Vermilion, contentColor = Color.White),
             ) { Text("Stopp", fontWeight = FontWeight.SemiBold) }
@@ -338,17 +331,13 @@ private fun Header(s: GimbalState, compact: Boolean) {
 // ---------------- Picture ----------------
 
 @Composable
-private fun Picture(s: GimbalState, modifier: Modifier) {
+private fun Picture(modifier: Modifier) {
     val owner = LocalLifecycleOwner.current
-    val sight by Hub.sight.collectAsState()
-    val following by Hub.following.collectAsState()
-    val note by Hub.note.collectAsState()
     val sonyOn by Hub.sony.on.collectAsState()
     val frame by Hub.sony.frame.collectAsState()
     val source by sourceState
-    changed.intValue // redraw when a switch below changes
+    changed.intValue // redraw when the front-camera switch changes
     val front = Hub.flag("front", false)
-    val showBoxes = Hub.flag("boxes", true)
 
     Box(modifier.clip(Corner).background(Color.Black)) {
         if (source != Source.Phone) {
@@ -371,179 +360,18 @@ private fun Picture(s: GimbalState, modifier: Modifier) {
                         val preview = Preview.Builder().setResolutionSelector(ratio).build().also {
                             it.surfaceProvider = view.surfaceProvider
                         }
-                        // Small pictures for looking: less to convert and copy, so less delay.
-                        val small = ResolutionSelector.Builder()
-                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                            .setResolutionStrategy(
-                                ResolutionStrategy(android.util.Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
-                            ).build()
-                        val analysis = ImageAnalysis.Builder()
-                            .setResolutionSelector(small)
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                            .build().also { it.setAnalyzer(Executors.newSingleThreadExecutor(), Hub.vision) }
                         provider.unbindAll()
                         val lens = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                        provider.bindToLifecycle(owner, lens, preview, analysis)
+                        provider.bindToLifecycle(owner, lens, preview)
                     }, ContextCompat.getMainExecutor(ctx))
                     view
                 },
             )
         }
-        Overlay(sight, following, showBoxes) { Hub.follow(it) }
-
-        val badge = when {
-            !following -> "Tippe auf etwas oder zieh einen Rahmen"
-            sight.target == null -> "Suche Ziel …"
-            !s.armed -> "Bewegung gesperrt: Gimbal folgt nicht"
-            !sight.sure -> "Unsicher, warte …"
-            else -> "Folge " + (sight.target?.label?.let(::kind)?.takeIf { it.isNotEmpty() } ?: "Ziel")
-        }
-        Text(
-            badge, color = Washi, fontSize = 13.sp,
-            modifier = Modifier.align(Alignment.TopCenter).padding(10.dp).background(Ink.copy(alpha = 0.75f), CircleShape)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-        )
-        Row(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val seen = sight.things.groupingBy { kind(it.label) }.eachCount().entries.sortedByDescending { it.value }
-            Chip(if (sight.fps > 0) "%.0f B/s".format(sight.fps) else "– B/s")
-            if (seen.isNotEmpty()) Chip(seen.take(3).joinToString(" · ") { "${it.value} ${it.key}" })
-            Spacer(Modifier.weight(1f))
-            if (following) {
-                Text(
-                    "Loslassen", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.background(Brass, CircleShape).clickable { Hub.letGo() }.padding(horizontal = 14.dp, vertical = 7.dp),
-                )
-            }
-        }
-        note?.let {
-            Text(
-                it, color = Ink, fontSize = 13.sp,
-                modifier = Modifier.align(Alignment.Center).background(Blush, CircleShape).padding(horizontal = 14.dp, vertical = 6.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun Chip(text: String) {
-    Text(
-        text, color = Washi, fontSize = 12.sp, maxLines = 1,
-        modifier = Modifier.background(Ink.copy(alpha = 0.7f), CircleShape).padding(horizontal = 10.dp, vertical = 4.dp),
-    )
-}
-
-/** Boxes over the picture. Tap to follow a thing, drag a frame to follow anything. */
-@Composable
-private fun Overlay(sight: Sight, following: Boolean, showBoxes: Boolean, pick: (Box) -> Unit) {
-    var drag by remember { mutableStateOf<Pair<Offset, Offset>?>(null) }
-    val latest by rememberUpdatedState(sight)
-    val measurer = rememberTextMeasurer()
-    Canvas(
-        Modifier.fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures { p ->
-                    val (o, a) = shownRect(Size(size.width.toFloat(), size.height.toFloat()), latest.aspect)
-                    val x = (p.x - o.x) / a.width
-                    val y = (p.y - o.y) / a.height
-                    if (x in 0f..1f && y in 0f..1f) pick(Box(x, y, x, y))
-                }
-            }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { drag = it to it },
-                    onDragCancel = { drag = null },
-                    onDragEnd = {
-                        drag?.let { (a, b) ->
-                            val (o, r) = shownRect(Size(size.width.toFloat(), size.height.toFloat()), latest.aspect)
-                            fun nx(v: Float) = ((v - o.x) / r.width).coerceIn(0f, 1f)
-                            fun ny(v: Float) = ((v - o.y) / r.height).coerceIn(0f, 1f)
-                            val box = Box(nx(min(a.x, b.x)), ny(min(a.y, b.y)), nx(max(a.x, b.x)), ny(max(a.y, b.y)))
-                            if (box.w > 0.03f && box.h > 0.03f) pick(box)
-                        }
-                        drag = null
-                    },
-                ) { change, _ -> drag = drag?.let { it.first to change.position } }
-            },
-    ) {
-        val (origin, area) = shownRect(size, sight.aspect)
-        fun rect(b: Box) = Offset(origin.x + b.left * area.width, origin.y + b.top * area.height) to Size(b.w * area.width, b.h * area.height)
-        val target = sight.target
-        if (showBoxes) for (b in sight.things) {
-            if (target != null && b.iou(target) > 0.5f) continue
-            val (tl, sz) = rect(b)
-            drawRoundRect(Washi.copy(alpha = 0.55f), tl, sz, CornerRadius(8f), style = Stroke(2.5f))
-            val label = kind(b.label)
-            if (label.isNotEmpty()) drawText(
-                measurer, label, tl + Offset(8f, 6f), style = TextStyle(color = Washi.copy(alpha = 0.85f), fontSize = 11.sp),
-            )
-        }
-        if (target != null) {
-            val (tl, sz) = rect(target)
-            val c = if (sight.sure) Brass else Blush
-            drawRoundRect(c, tl, sz, CornerRadius(10f), style = Stroke(5f))
-            // Corner marks read as "locked on".
-            val k = min(sz.width, sz.height) * 0.22f
-            for ((x, y, dx, dy) in listOf(
-                listOf(tl.x, tl.y, 1f, 1f), listOf(tl.x + sz.width, tl.y, -1f, 1f),
-                listOf(tl.x, tl.y + sz.height, 1f, -1f), listOf(tl.x + sz.width, tl.y + sz.height, -1f, -1f),
-            )) {
-                drawLine(c, Offset(x, y), Offset(x + dx * k, y), 10f, StrokeCap.Round)
-                drawLine(c, Offset(x, y), Offset(x, y + dy * k), 10f, StrokeCap.Round)
-            }
-        }
-        drag?.let { (a, b) ->
-            drawRect(
-                Brass, Offset(min(a.x, b.x), min(a.y, b.y)), Size(kotlin.math.abs(b.x - a.x), kotlin.math.abs(b.y - a.y)),
-                style = Stroke(4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f))),
-            )
-        }
-        if (following) {
-            val st = Hub.pilot.settings
-            val aim = Offset(origin.x + st.aimX * area.width, origin.y + st.aimY * area.height)
-            drawLine(Brass.copy(alpha = 0.7f), aim - Offset(18f, 0f), aim + Offset(18f, 0f), 3f)
-            drawLine(Brass.copy(alpha = 0.7f), aim - Offset(0f, 18f), aim + Offset(0f, 18f), 3f)
-        }
     }
 }
 
 // ---------------- Pages ----------------
-
-@Composable
-private fun FollowPage(onSettings: () -> Unit) {
-    val sight by Hub.sight.collectAsState()
-    val following by Hub.following.collectAsState()
-    val note by Hub.note.collectAsState()
-    Card("VERFOLGEN") {
-        Text(
-            if (following) "Aktiv" else "Aus", color = if (following) Brass else Faded,
-            fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-        )
-        Text(
-            when {
-                following && sight.target != null ->
-                    "Ziel: " + (sight.target?.label?.let(::kind)?.takeIf { it.isNotEmpty() } ?: "Ziel")
-                following -> "Suche Ziel …"
-                else -> "Tippe im Bild auf eine Person oder ein Ding oder zieh einen Rahmen darum."
-            },
-            color = Faded, fontSize = 13.sp, lineHeight = 18.sp,
-        )
-        note?.let { Text(it, color = Blush, fontSize = 12.sp) }
-        if (following) Primary("Loslassen", modifier = Modifier.fillMaxWidth()) { Hub.letGo() }
-    }
-    Card("SO GEHT'S") {
-        Hint("1. Bild wählen: Handy, Sony per WLAN, Hotspot oder Wi-Fi Direct.")
-        Hint("2. Im Bild auf das Ziel tippen oder einen Rahmen darum ziehen.")
-        Hint("3. Unten „Bewegung“ freigeben. „Stopp“ beendet Verfolgung und Bewegung sofort.")
-    }
-    Card("FEINEINSTELLUNG") {
-        Hint("Tempo, Achsen, Bildausschnitt und Geduld stehen unter „Einstellungen“ › Verfolgung.")
-        Secondary("Verfolgung einstellen", modifier = Modifier.fillMaxWidth(), onClick = onSettings)
-    }
-}
 
 @Composable
 private fun SteerPage(s: GimbalState, onGimbalSettings: () -> Unit) {
@@ -558,7 +386,7 @@ private fun SteerPage(s: GimbalState, onGimbalSettings: () -> Unit) {
                         color = Faded, fontSize = 12.sp,
                     )
                     Secondary("Zentrieren", enabled = s.armed, modifier = Modifier.fillMaxWidth()) { Hub.gimbal.center() }
-                    Secondary("Trennen", modifier = Modifier.fillMaxWidth()) { Hub.letGo(); Hub.gimbal.disconnect() }
+                    Secondary("Trennen", modifier = Modifier.fillMaxWidth()) { Hub.gimbal.disconnect() }
                 }
             }
         }
@@ -593,10 +421,8 @@ private fun GimbalSearch(s: GimbalState) {
 @Composable
 private fun SettingsPage(s: GimbalState, part: SettingsPart, onPart: (SettingsPart) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Segments(SettingsPart.entries.map { it.title to it }, part, fontSize = 11.sp) { onPart(it) }
+        Segments(SettingsPart.entries.map { it.title to it }, part, fontSize = 12.sp) { onPart(it) }
         when (part) {
-            SettingsPart.Follow -> FollowSettings()
-            SettingsPart.Detect -> DetectSettings()
             SettingsPart.Gimbal -> GimbalSettings(s)
             SettingsPart.Camera -> CameraSettings()
             SettingsPart.Update -> UpdateSettings()
@@ -657,62 +483,6 @@ private fun UpdateSettings() {
             "Alle Builds sind mit demselben Schlüssel signiert. Deshalb wird ein Update direkt über die installierte " +
                 "App gelegt und die Einstellungen bleiben erhalten.",
         )
-    }
-}
-
-@Composable
-private fun FollowSettings() {
-    Card("TEMPO") {
-        Level("Höchsttempo", "max", 0.6f, 0.1f..1f) { "${(it * 100).toInt()} %" }
-        Level("Biss", "gain", 2.2f, 0.8f..4f) { "%.1f×".format(it) }
-        Level("Vorhalt", "lead", 0.25f, 0f..0.6f) { "%.2f s".format(it) }
-        Level("Anfahren", "slew", 6f, 1f..15f) { "%.0f".format(it) }
-        Hint(
-            "Biss: wie stark er auf Abstand zur Mitte reagiert. Vorhalt: wie weit er vorausschaut, damit er " +
-                "schnellen Bewegungen nicht hinterherhinkt. Anfahren: wie ruckartig er losfährt und bremst. " +
-                "Pendelt er, nimm Biss oder Vorhalt zurück.",
-        )
-    }
-    Card("ACHSEN") {
-        Flag("Schwenken", "Links und rechts folgen", "pan", true)
-        Flag("Neigen", "Hoch und runter folgen", "tilt", true)
-    }
-    Card("BILD") {
-        Level("Zielhöhe", "aimY", 0.45f, 0.2f..0.8f) { "${(it * 100).toInt()} %" }
-        Level("Ruhezone", "deadzone", 0.03f, 0f..0.15f) { "${(it * 100).toInt()} %" }
-        Hint("Zielhöhe: wo im Bild das Ziel stehen soll, von oben gemessen. Ruhezone: so weit darf es wandern, bevor er nachführt.")
-    }
-    Card("VERFOLGER") {
-        Level("Geduld", "patience", 2f, 0.5f..6f) { "%.1f s".format(it) }
-        Hint(
-            "So lange sucht er ein verlorenes Ziel, bevor er aufgibt. Der eigene Verfolger lernt das Aussehen des " +
-                "Ziels laufend nach; die Erkennung korrigiert ihn und findet es wieder.",
-        )
-    }
-}
-
-@Composable
-private fun DetectSettings() {
-    val sight by Hub.sight.collectAsState()
-    var model by remember { mutableStateOf(Hub.model()) }
-    var threshold by remember { mutableFloatStateOf(Hub.float("threshold", 0.35f)) }
-    Card("ERKENNUNG") {
-        Segments(Model.entries.map { it.title to it }, model) { model = it; Hub.setModel(it) }
-        Hint(
-            "Schnell: EfficientDet-Lite0, kaum Verzögerung. Genau: EfficientDet-Lite2, findet kleinere und " +
-                "entferntere Dinge, braucht etwa doppelt so lange. Läuft gerade auf " +
-                (if (sight.gpu) "der Grafikeinheit." else "dem Prozessor."),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Sicherheit", color = Washi, fontSize = 13.sp, modifier = Modifier.width(92.dp))
-            Slider(
-                value = threshold, onValueChange = { threshold = it }, onValueChangeFinished = { Hub.setThreshold(threshold) },
-                valueRange = 0.2f..0.8f, modifier = Modifier.weight(1f),
-                colors = SliderDefaults.colors(thumbColor = Brass, activeTrackColor = Brass, inactiveTrackColor = Fold),
-            )
-            Text("${(threshold * 100).toInt()} %", color = Faded, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(44.dp))
-        }
-        Flag("Rahmen zeigen", "Alles Erkannte einrahmen", "boxes", true)
     }
 }
 
@@ -860,20 +630,6 @@ internal fun Flag(title: String, detail: String?, key: String, default: Boolean)
     Toggle(title, detail, on) { on = it; Hub.put(key, it); changed.intValue++ }
 }
 
-/** A slider kept in the settings. */
-@Composable
-internal fun Level(title: String, key: String, default: Float, range: ClosedFloatingPointRange<Float>, shown: (Float) -> String) {
-    var v by remember { mutableFloatStateOf(Hub.float(key, default)) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(title, color = Washi, fontSize = 13.sp, modifier = Modifier.width(92.dp))
-        Slider(
-            value = v, onValueChange = { v = it; Hub.put(key, it) }, valueRange = range, modifier = Modifier.weight(1f),
-            colors = SliderDefaults.colors(thumbColor = Brass, activeTrackColor = Brass, inactiveTrackColor = Fold),
-        )
-        Text(shown(v), color = Faded, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(56.dp))
-    }
-}
-
 @Composable
 internal fun Primary(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Button(
@@ -938,34 +694,6 @@ private fun Stick(armed: Boolean) {
             drawCircle(if (held) Brass else if (armed) Washi else Seam, r * 0.26f, Offset(r + knob.x * r * 0.7f, r + knob.y * r * 0.7f))
         }
     }
-}
-
-/** German names for the kinds the detector knows best; the rest keep the detector's word. */
-internal fun kind(label: String) = when (label) {
-    "person" -> "Person"
-    "dog" -> "Hund"
-    "cat" -> "Katze"
-    "car" -> "Auto"
-    "bicycle" -> "Fahrrad"
-    "motorcycle" -> "Motorrad"
-    "bird" -> "Vogel"
-    "horse" -> "Pferd"
-    "sports ball" -> "Ball"
-    "bus" -> "Bus"
-    "truck" -> "Lkw"
-    "boat" -> "Boot"
-    "skateboard" -> "Skateboard"
-    "cup" -> "Tasse"
-    "bottle" -> "Flasche"
-    "cell phone" -> "Handy"
-    else -> label
-}
-
-/** Where a picture of this aspect (width / height) sits inside the view with FIT_CENTER. */
-private fun shownRect(view: Size, aspect: Float): Pair<Offset, Size> {
-    val w = min(view.width, view.height * aspect)
-    val h = w / aspect
-    return Offset((view.width - w) / 2, (view.height - h) / 2) to Size(w, h)
 }
 
 /** Android has no public page for the hotspot; try the usual one, else the network settings. */

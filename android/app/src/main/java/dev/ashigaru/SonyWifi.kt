@@ -218,6 +218,46 @@ class SonyWifi private constructor(private val command: Socket, private val even
         check(0x9207, intArrayOf(SonyProps.NEAR_FAR, 1), byteArrayOf((step and 0xFF).toByte(), ((step shr 8) and 0xFF).toByte()))
     }
 
+    /** Takes one photo: half-press (AF/AE), full-press, then release both. */
+    @Synchronized
+    fun shutter() {
+        control(SonyProps.SHUTTER_HALF, le16(2))
+        try {
+            Thread.sleep(120)
+            control(SonyProps.SHUTTER_RELEASE, le16(2))
+            Thread.sleep(120)
+        } finally {
+            try {
+                control(SonyProps.SHUTTER_RELEASE, le16(1))
+            } catch (_: Exception) {
+            }
+            try {
+                control(SonyProps.SHUTTER_HALF, le16(1))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Presses the camera's movie button once: starts recording while idle, stops it while recording. */
+    @Synchronized
+    fun record() {
+        control(SonyProps.MOVIE_REC, le16(2))
+        try {
+            Thread.sleep(100)
+        } finally {
+            try {
+                control(SonyProps.MOVIE_REC, le16(1))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun control(code: Int, data: ByteArray) {
+        check(0x9207, intArrayOf(code, 1), data)
+    }
+
+    private fun le16(v: Int) = byteArrayOf((v and 0xFF).toByte(), ((v shr 8) and 0xFF).toByte())
+
     private fun check(op: Int, params: IntArray, data: ByteArray) {
         val (code, _) = run(op, params, data)
         if (code != OK) throw IOException("Die Kamera lehnt ab (Code %04x).".format(code))

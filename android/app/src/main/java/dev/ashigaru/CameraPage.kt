@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -259,6 +261,27 @@ private fun SonyPage(props: Map<Int, Prop>, on: Boolean) {
     val speed = Hub.float("zoom_speed", 1f).roundToInt().coerceIn(1, 8).coerceAtMost(fastest)
     val focusStep = Hub.float("focus_step", 1f).roundToInt().coerceIn(1, 7)
     val focusRate = Hub.float("focus_rate", 7f).roundToInt().coerceIn(1, 30)
+
+    val recording = props[SonyProps.MOVIE_STATE]?.value == 1L
+    Card("AUSLÖSER") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Primary("Foto", modifier = Modifier.weight(1f)) { Hub.sony.photo() }
+            Button(
+                onClick = { Hub.sony.record() },
+                modifier = Modifier.weight(1f).height(42.dp),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (recording) Vermilion else Fold,
+                    contentColor = if (recording) Color.White else Washi,
+                ),
+            ) { Text(if (recording) "■ Stopp" else "● Aufnahme", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1) }
+        }
+        Hint(
+            if (recording) "Aufnahme läuft – „Stopp“ beendet sie."
+            else "„Foto“ löst die Kamera aus; „Aufnahme“ startet und stoppt die Videoaufnahme.",
+        )
+        reply?.let { Text(it, color = Blush, fontSize = 12.sp) }
+    }
 
     Card("SCHNELLZUGRIFF") {
         Text("ZOOM", color = Faded, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
