@@ -164,6 +164,12 @@ class MainActivity : ComponentActivity() {
         Hub.visible = true
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Back from the "install unknown apps" settings: carry on with the already downloaded update.
+        Updater.onResume(this)
+    }
+
     override fun onStop() {
         super.onStop()
         // Out of sight means no movement, but the connections stay: the service keeps them.
@@ -276,17 +282,20 @@ private fun UpdateBanner() {
     val st by Updater.state.collectAsState()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     when (val s = st) {
-        is UpdateState.Ready -> Row(
-            Modifier.fillMaxWidth().background(Fold, RoundedCornerShape(10.dp)).border(1.dp, Brass, RoundedCornerShape(10.dp))
-                .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("Update v${s.release.versionName} bereit", color = Washi, fontSize = 12.sp, modifier = Modifier.weight(1f))
-            Text(
-                "Installieren", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.background(Brass, RoundedCornerShape(8.dp)).clickable { Updater.install(ctx) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            )
+        is UpdateState.Ready, is UpdateState.PermissionNeeded -> {
+            val version = if (s is UpdateState.Ready) s.release.versionName else (s as UpdateState.PermissionNeeded).release.versionName
+            Row(
+                Modifier.fillMaxWidth().background(Fold, RoundedCornerShape(10.dp)).border(1.dp, Brass, RoundedCornerShape(10.dp))
+                    .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Update v$version bereit", color = Washi, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text(
+                    "Installieren", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.background(Brass, RoundedCornerShape(8.dp)).clickable { Updater.install(ctx) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
         }
         is UpdateState.Downloading -> Text("Update v${s.release.versionName} wird geladen …", color = Faded, fontSize = 11.sp)
         is UpdateState.Installing -> Text("Update wird installiert …", color = Faded, fontSize = 11.sp)
@@ -614,6 +623,14 @@ private fun UpdateSettings() {
             }
             is UpdateState.Ready -> {
                 Text("v${s.release.versionName} ist geladen und wartet.", color = Brass, fontSize = 13.sp)
+                Primary("Installieren", modifier = Modifier.fillMaxWidth()) { Updater.install(ctx) }
+            }
+            is UpdateState.PermissionNeeded -> {
+                Text(
+                    "v${s.release.versionName} ist geladen. Erlaube Ashigaru „Unbekannte Apps installieren“ – " +
+                        "danach geht es automatisch weiter (sonst nochmal auf Installieren tippen).",
+                    color = Brass, fontSize = 13.sp,
+                )
                 Primary("Installieren", modifier = Modifier.fillMaxWidth()) { Updater.install(ctx) }
             }
             is UpdateState.Installing -> Text("Android fragt nach der Bestätigung …", color = Brass, fontSize = 13.sp)

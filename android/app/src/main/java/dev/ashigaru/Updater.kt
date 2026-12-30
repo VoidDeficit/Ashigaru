@@ -52,6 +52,8 @@ sealed interface UpdateState {
     data object UpToDate : UpdateState
     data class Downloading(val release: ReleaseApk, val received: Long = 0, val total: Long = 0) : UpdateState
     data class Ready(val release: ReleaseApk, val file: File) : UpdateState
+    /** Downloaded and kept; Android only needs the user to allow installing unknown apps. */
+    data class PermissionNeeded(val release: ReleaseApk, val file: File) : UpdateState
     data class Installing(val release: ReleaseApk) : UpdateState
     data class Failed(val message: String) : UpdateState
 }
@@ -99,13 +101,23 @@ object Updater {
                     _state.value = UpdateState.UpToDate
                     return@launch
                 }
-                if (before is UpdateState.Ready && before.release.versionCode == rel.versionCode && before.file.exists()) {
+                val alreadyKnown = when (before) {
+                    is UpdateState.Ready -> before.release to before.file
+                    is UpdateState.PermissionNeeded -> before.release to before.file
+                    else -> null
+                }
+                if (alreadyKnown != null && alreadyKnown.first.versionCode == rel.versionCode && alreadyKnown.second.exists()) {
                     _state.value = before
                     return@launch
                 }
-                _state.value = UpdateState.Downloading(rel)
                 val target = File(ctx.cacheDir, "update-${rel.versionCode}.apk")
                 val tmp = File(ctx.cacheDir, "update-${rel.versionCode}.apk.part")
+                // Already downloaded earlier (e.g. before Android asked for the install permission): keep it.
+                if (target.exists() && verify(ctx, target)) {
+                    _state.value = UpdateState.Ready(rel, target)
+                    return@launch
+                }
+                _state.value = UpdateState.Downloading(rel)
                 ctx.cacheDir.listFiles { f -> f.name.startsWith("update-") && f != target && f != tmp }?.forEach { it.delete() }
                 download(rel, tmp)
                 if (!verify(ctx, tmp)) {
@@ -188,10 +200,20 @@ object Updater {
         }
     }
 
+    /** Tries to hand the downloaded APK to Android; keeps it when the install permission is missing. */
     fun install(ctx: Context) {
-        val ready = _state.value as? UpdateState.Ready ?: return
+        val (release, file) = when (val s = _state.value) {
+            is UpdateState.Ready -> s.release to s.file
+            is UpdateState.PermissionNeeded -> s.release to s.file
+            else -> return
+        }
+        if (!file.exists()) {
+            _state.value = UpdateState.Failed("Die geladene Datei fehlt. Bitte erneut nach einem Update suchen.")
+            return
+        }
         if (!ctx.packageManager.canRequestPackageInstalls()) {
-            _state.value = UpdateState.Failed("Bitte Ashigaru „Unbekannte Apps installieren“ erlauben und dann erneut auf Installieren tippen.")
+            // Keep the file and the state: after allowing it in the settings, returning continues the install.
+            _state.value = UpdateState.PermissionNeeded(release, file)
             try {
                 ctx.startActivity(
                     Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
@@ -205,17 +227,17 @@ object Updater {
             }
             return
         }
-        _state.value = UpdateState.Installing(ready.release)
+        _state.value = UpdateState.Installing(release)
         scope.launch {
             try {
                 val installer = ctx.packageManager.packageInstaller
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-                    setSize(ready.file.length())
+                    setSize(file.length())
                 }
                 val id = installer.createSession(params)
                 installer.openSession(id).use { session ->
-                    ready.file.inputStream().use { input ->
-                        session.openWrite("base.apk", 0, ready.file.length()).use { out ->
+                    file.inputStream().use { input ->
+                        session.openWrite("base.apk", 0, file.length()).use { out ->
                             input.copyTo(out)
                             session.fsync(out)
                         }
@@ -229,6 +251,14 @@ object Updater {
             } catch (e: Exception) {
                 _state.value = UpdateState.Failed(e.message ?: "Installation konnte nicht gestartet werden.")
             }
+        }
+    }
+
+    /** Called when the app comes back to the front: continue installing once the permission was granted. */
+    fun onResume(ctx: Context) {
+        val s = _state.value
+        if (s is UpdateState.PermissionNeeded && s.file.exists() && ctx.packageManager.canRequestPackageInstalls()) {
+            install(ctx)
         }
     }
 
